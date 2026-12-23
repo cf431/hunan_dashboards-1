@@ -1,0 +1,9 @@
+node_modules/
+config.json
+.env
+.env.*
+data/
+logs/
+output/
+docs/*.md
+*.zip

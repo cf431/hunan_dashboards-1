@@ -1,0 +1,15 @@
+{
+  "name": "hunan-dashboards",
+  "private": true,
+  "version": "1.0.0",
+  "description": "湖南电销四张独立看板和静态综合看板生成脚本",
+  "scripts": {
+    "generate:all": "node scripts/generate_all_dashboards.js",
+    "generate:combined": "node scripts/generate_combined_preview.mjs",
+    "build:pages": "node scripts/generate_combined_preview.mjs docs/index.html"
+  },
+  "dependencies": {
+    "echarts": "^5.5.1",
+    "mysql2": "^3.11.0"
+  }
+}

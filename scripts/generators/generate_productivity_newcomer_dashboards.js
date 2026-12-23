@@ -1,0 +1,572 @@
+﻿const fs = require('fs');
+const path = require('path');
+const mysql = require('mysql2/promise');
+const { loadDbConfig } = require('../../lib/dashboard_db_config');
+const { FRONTLINE, FEE_LABELS, FEE_BAND_RANGES, ratio, numberOrNull, shiftMonth, feeDistribution, draftDailyProductivity } = require('../../lib/dashboard_metric_rules');
+const { STAGES, indexHires, calculateNewHireMonth } = require('../../lib/dashboard_new_hire_metrics');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const OUT = path.join(ROOT, 'output');
+const BIZ = '湖南电销-账分';
+const DAILY_EFFICIENCY_DEFINITION = 'draft-nonzero-identified';
+const HEX = 'E6B996E58D97E794B5E994802DE8B4A6E58886';
+const ECHARTS_SRC = path.join(ROOT, 'node_modules', 'echarts', 'dist', 'echarts.min.js');
+const ECHARTS_OUT = path.join(OUT, 'echarts.min.js');
+
+const PROD_DOC = path.join(ROOT, 'docs', '产能分析标准文档.md');
+const NEW_DOC = path.join(ROOT, 'docs', '新人分析标准文档.md');
+const PROD_HTML = path.join(OUT, 'productivity_dashboard.html');
+const NEW_HTML = path.join(OUT, 'newcomer_dashboard.html');
+
+const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
+const div = (a, b) => b ? a / b : 0;
+const sum = (arr, fn) => arr.reduce((t, x) => t + fn(x), 0);
+const fm = (v) => num(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fp = (v) => (num(v) * 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '%';
+const fi = (v) => num(v).toLocaleString('zh-CN', { maximumFractionDigits: 0 });
+const daysInMonth = (m) => { const [y, mm] = m.split('-').map(Number); return new Date(y, mm, 0).getDate(); };
+
+
+function ensureOutputAssets() { fs.mkdirSync(OUT, { recursive: true }); fs.copyFileSync(ECHARTS_SRC, ECHARTS_OUT); }
+
+function cfg() { return loadDbConfig(); }
+
+async function fetchAll(conn) {
+  const [draftFields] = await conn.query(`
+    SELECT COLUMN_NAME AS field_name FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ods_gz_hnzf_draft_data_alldata'
+      AND LOWER(COLUMN_NAME) IN ('workingdays','totaltransamount','totalhandfees')
+  `);
+  const draftFieldNames = new Set(draftFields.map(row => row.field_name.toLowerCase()));
+  const draftWorkdayColumn = draftFieldNames.has('workingdays') ? 'workingDays' : null;
+  const draftDailyFields = {
+    trans: draftFieldNames.has('totaltransamount'),
+    fees: draftFieldNames.has('totalhandfees'),
+  };
+  const readDraft = withFees => conn.query(`
+    WITH ranked AS (
+      SELECT businessdate, username, grouptype, position, hire_date, actu_per, updateDate, creatDate,
+             ${withFees ? 'feesOverFive' : 'NULL AS feesOverFive'},
+             ${draftWorkdayColumn ? `CASE WHEN TRIM(CAST(${draftWorkdayColumn} AS CHAR)) REGEXP '^[0-9]+([.][0-9]+)?$' THEN CAST(${draftWorkdayColumn} AS DECIMAL(20,6)) END` : 'NULL'} AS draftWorkingDay,
+             ${draftDailyFields.trans ? 'totalTransAmount' : 'NULL'} AS draftTransAmount,
+             ${draftDailyFields.fees ? 'totalHandFees' : 'NULL'} AS draftHandFees,
+             ROW_NUMBER() OVER (
+               PARTITION BY businessdate, username
+               ORDER BY CASE WHEN actu_per='实际' THEN 1 ELSE 0 END DESC,
+                        COALESCE(updateDate, creatDate) DESC,
+                        creatDate DESC
+             ) rn
+      FROM ods_gz_hnzf_draft_data_alldata
+      WHERE HEX(businesstype)=?
+        AND actu_per='实际'
+    )
+    SELECT businessdate, username, grouptype, position, hire_date, actu_per, updateDate, creatDate, feesOverFive, draftWorkingDay, draftTransAmount, draftHandFees
+    FROM ranked WHERE rn=1
+    ORDER BY businessdate, username
+  `, [HEX]);
+  let draft;
+  let feeFieldMissing = false;
+  try {
+    [draft] = await readDraft(true);
+  } catch (error) {
+    if (error.code !== 'ER_BAD_FIELD_ERROR') throw error;
+    [draft] = await readDraft(false);
+    feeFieldMissing = true;
+    console.warn('产能：底稿查询未找到 feesOverFive，手续费档位图显示待补。');
+  }
+
+  const [attendanceFields] = await conn.query(`
+    SELECT COLUMN_NAME AS field_name
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ods_gz_hr_attendance'
+      AND LOWER(COLUMN_NAME) IN ('actualworkingday','leave_date')
+  `);
+  const fields = new Set(attendanceFields.map(row => row.field_name.toLowerCase()));
+  const hasActualDays = fields.has('actualworkingday');
+  const hasLeaveDate = fields.has('leave_date');
+  const maxNonnegativeDays = column => `
+    MAX(CASE WHEN TRIM(CAST(${column} AS CHAR)) REGEXP '^[0-9]+([.][0-9]+)?$'
+             THEN CAST(${column} AS DECIMAL(20,6)) END)`;
+  const actualDaysSql = hasActualDays ? maxNonnegativeDays('actualworkingDay') : 'NULL';
+  const [attendance] = await conn.query(`
+    SELECT businessdate, username,
+           MAX(employeeID) AS employeeID,
+           MAX(position) AS position,
+           MAX(hire_date) AS hire_date,
+           MAX(CAST(effective_labor AS DECIMAL(20, 6))) AS effective_labor,
+           ${actualDaysSql} AS actualworkingDay,
+           MAX(actu_per) AS actu_per,
+           MAX(updateDate) AS updateDate,
+           MAX(creatDate) AS creatDate
+    FROM ods_gz_hr_attendance
+    WHERE HEX(businesstype)=?
+      AND actu_per='实际'
+    GROUP BY businessdate, username
+    ORDER BY businessdate, username
+  `, [HEX]);
+
+  const [original] = await conn.query(`
+    SELECT businessdate, username,
+           SUM(COALESCE(totalTransAmount, 0)) AS totalTransAmount,
+           SUM(COALESCE(totalHandFees, 0)) AS totalHandFees,
+           SUM(COALESCE(totalOrders, 0)) AS totalOrders,
+           MAX(monthtype) AS monthtype,
+           MAX(actu_per) AS actu_per,
+           MAX(updateDate) AS updateDate,
+           MAX(creatDate) AS creatDate
+    FROM ods_gz_hnzf_original_data_alldata
+    WHERE actu_per='实际'
+    GROUP BY businessdate, username
+    ORDER BY businessdate, username
+  `);
+
+  const [hireEvents] = await conn.query(`
+    SELECT DISTINCT username, hire_date, ${hasLeaveDate ? 'leave_date' : 'NULL'} AS leave_date
+    FROM ods_gz_hr_attendance
+    WHERE HEX(businesstype)=? AND actu_per='实际'
+      AND (hire_date IS NOT NULL ${hasLeaveDate ? 'OR leave_date IS NOT NULL' : ''})
+  `, [HEX]);
+  return { draft, attendance, original, hireEvents, hasActualDays, draftWorkdayColumn, draftDailyFields, hasLeaveDate, feeFieldMissing };
+}
+
+function byMonth(rows) {
+  const map = new Map();
+  for (const row of rows) {
+    if (!map.has(row.businessdate)) map.set(row.businessdate, []);
+    map.get(row.businessdate).push(row);
+  }
+  return map;
+}
+
+function compareFrontlineAttendance(month, frontline, drafts) {
+  const draftDays = new Map(drafts.map(row => [row.username, row.draftWorkingDay]));
+  const pairs = frontline.map(row => ({
+    actual: numberOrNull(row.actualworkingDay),
+    working: numberOrNull(draftDays.get(row.username)),
+  }));
+  const withActual = pairs.filter(row => row.actual !== null && row.actual >= 0);
+  const withWorking = pairs.filter(row => row.working !== null && row.working >= 0);
+  const paired = withActual.filter(row => row.working !== null && row.working >= 0);
+  return {
+    month, frontline_count: pairs.length,
+    actual_valid: withActual.length, working_valid: withWorking.length,
+    actual_days_total: withActual.length ? sum(withActual, row => row.actual) : null,
+    working_days_total: withWorking.length ? sum(withWorking, row => row.working) : null,
+    working_fills_actual: withWorking.length - paired.length,
+    actual_only_count: withActual.length - paired.length,
+    paired_count: paired.length,
+    paired_actual_days: paired.length ? sum(paired, row => row.actual) : null,
+    paired_working_days: paired.length ? sum(paired, row => row.working) : null,
+  };
+}
+
+function buildProductivityPayload(src) {
+  const draftMap = byMonth(src.draft);
+  const attMap = byMonth(src.attendance);
+  const origMap = byMonth(src.original);
+  const months = [...new Set([...draftMap.keys(), ...attMap.keys(), ...origMap.keys()])]
+    .filter((m) => draftMap.has(m) && attMap.has(m) && origMap.has(m))
+    .sort();
+
+  const monthly = {};
+  const trend = [];
+  const attendanceFieldComparison = {
+    sourceField: src.draftWorkdayColumn ? 'ods_gz_hnzf_draft_data_alldata.' + src.draftWorkdayColumn : null,
+    checkedDraftColumns: ['workingDays'],
+    status: src.hasActualDays === true && src.draftWorkdayColumn ? 'available' :
+      src.draftWorkdayColumn === null ? 'draftWorkingDayMissing' : 'notAvailable',
+    rows: [],
+  };
+
+  for (const month of months) {
+    const dayCount = daysInMonth(month);
+    const drafts = draftMap.get(month) || [];
+    const draftGroup = new Map(drafts.map((r) => [r.username, r.grouptype || '未分组']));
+    const attendance = (attMap.get(month) || []).map((r) => ({ ...r, grouptype: draftGroup.get(r.username) || '未分组' }));
+    const originals = (origMap.get(month) || []).filter((r) => draftGroup.has(r.username)).map((r) => ({ ...r, grouptype: draftGroup.get(r.username) || '未分组' }));
+
+    const totalTrans = sum(originals, (r) => num(r.totalTransAmount));
+    const totalFees = sum(originals, (r) => num(r.totalHandFees));
+    const totalOrders = sum(originals, (r) => num(r.totalOrders));
+    const laborDays = sum(attendance, (r) => num(r.effective_labor));
+    const avgLabor = div(laborDays, dayCount);
+    const frontline = attendance.filter(row => FRONTLINE.has(row.position));
+    if (attendanceFieldComparison.status === 'available') {
+      attendanceFieldComparison.rows.push(compareFrontlineAttendance(month, frontline, drafts));
+    }
+    const frontlineAvg = sum(frontline, row => num(row.effective_labor)) / dayCount;
+    const actualDays = frontline.map(row => numberOrNull(row.actualworkingDay));
+    const missingActualDays = actualDays.filter(value => value === null || value < 0).length;
+    const frontlineActualDays = frontline.length && missingActualDays === 0 ? sum(actualDays, value => value) : null;
+    const fees = feeDistribution(drafts);
+    const dailyEfficiency = {
+      trans: draftDailyProductivity(drafts, 'draftTransAmount', src.draftWorkdayColumn && src.draftDailyFields?.trans),
+      fees: draftDailyProductivity(drafts, 'draftHandFees', src.draftWorkdayColumn && src.draftDailyFields?.fees),
+    };
+
+    const groupNames = [...new Set([...attendance.map((r) => r.grouptype), ...originals.map((r) => r.grouptype)])];
+    const groups = groupNames.map((group) => {
+      const gOrig = originals.filter((r) => r.grouptype === group);
+      const gAtt = attendance.filter((r) => r.grouptype === group);
+      const trans = sum(gOrig, (r) => num(r.totalTransAmount));
+      const fees = sum(gOrig, (r) => num(r.totalHandFees));
+      const orders = sum(gOrig, (r) => num(r.totalOrders));
+      const gLaborDays = sum(gAtt, (r) => num(r.effective_labor));
+      const gAvgLabor = div(gLaborDays, dayCount);
+      const groupFrontlineAvg = sum(gAtt.filter(row => FRONTLINE.has(row.position)), row => num(row.effective_labor)) / dayCount;
+      return {
+        group,
+        trans,
+        fees,
+        orders,
+        laborDays: gLaborDays,
+        avgLabor: gAvgLabor,
+        perCapitaTrans: ratio(trans, groupFrontlineAvg),
+        perCapitaFees: ratio(fees, groupFrontlineAvg),
+        weight: div(trans, totalTrans),
+        avgTicket: div(trans, orders),
+        feeRatio: div(fees, trans)
+      };
+    }).filter((g) => g.trans || g.fees || g.orders || g.laborDays).sort((a, b) => b.trans - a.trans);
+
+    monthly[month] = {
+      kpi: {
+        totalTrans,
+        totalFees,
+        totalOrders,
+        laborDays,
+        avgLabor,
+        frontlineAvg,
+        frontlineActualDays,
+        actualDaysCoverage: { frontline: frontline.length, missing: missingActualDays, fieldAvailable: src.hasActualDays !== false },
+        perCapitaTrans: ratio(totalTrans, frontlineAvg),
+        perCapitaFees: ratio(totalFees, frontlineAvg),
+        perCapitaOrders: div(totalOrders, avgLabor),
+        avgTicket: div(totalTrans, totalOrders),
+        feeRatio: div(totalFees, totalTrans)
+      },
+      groups,
+      dailyEfficiency,
+      feeCounts: fees.counts,
+      feeCoverage: { eligible: fees.eligible, missing: fees.missing, fieldMissing: Boolean(src.feeFieldMissing) },
+    };
+
+    trend.push({
+      month,
+      totalTrans,
+      totalFees,
+      totalOrders,
+      perCapitaTrans: ratio(totalTrans, frontlineAvg),
+      perCapitaFees: ratio(totalFees, frontlineAvg),
+      dailyPerCapitaTrans: dailyEfficiency.trans.value,
+      dailyPerCapitaFees: dailyEfficiency.fees.value,
+      avgTicket: div(totalTrans, totalOrders),
+      feeRatio: div(totalFees, totalTrans)
+    });
+  }
+
+  const defaultMonth = months[months.length - 1];
+  const sampleMonth = months.includes('2025-12') ? '2025-12' : defaultMonth;
+  return {
+    biz: BIZ,
+    generatedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
+    months,
+    defaultMonth,
+    sampleMonth,
+    trend,
+    monthly,
+    dailyEfficiencyDefinition: DAILY_EFFICIENCY_DEFINITION,
+    attendanceFieldComparison,
+    notes: [
+      '原始数据表历史月份的 businesstype 多为空值，因此看板采用同月底稿名单回连原始表来锁定“湖南电销-账分”人员范围。',
+      '原始数据表按 businessdate + username 汇总 totalTransAmount、totalHandFees、totalOrders，保留 4/5 月的负手续费调整记录。',
+      'effective_labor 为月度人天口径，人均交易额、手续费使用一线有效人力，人均单量使用整体有效人力。',
+      '各小组指标使用底稿表 dedupe 后的 grouptype 做映射。'
+    ]
+  };
+}
+
+function buildNewcomerPayload(src) {
+  const drafts = byMonth(src.draft);
+  const attendance = byMonth(src.attendance);
+  const original = byMonth(src.original);
+  const months = [...drafts.keys()].filter(month => attendance.has(month) && original.has(month)).sort();
+  const hires = indexHires(src.hireEvents || src.attendance, src.draft);
+  const monthly = {};
+  for (const month of months) {
+    const roster = new Set(drafts.get(month).map(row => row.username));
+    const trans = new Map(original.get(month).filter(row => roster.has(row.username)).map(row => [row.username,num(row.totalTransAmount)]));
+    const labor = new Map(attendance.get(month).map(row => [row.username,num(row.effective_labor)]));
+    monthly[month] = { cohorts: calculateNewHireMonth(month, hires, trans, labor, src.hasLeaveDate === true),
+      leaveDateAvailable: src.hasLeaveDate === true };
+  }
+  return { biz:BIZ, generatedAt:new Date().toLocaleString("zh-CN",{hour12:false}), months,
+    defaultMonth:months.at(-1), monthly };
+}
+
+function buildProductivityMarkdown(payload) {
+  const s = payload.monthly[payload.sampleMonth];
+  const groupRows = s.groups.map((g) => `| ${g.group} | ${fm(g.trans)} 元 | ${fm(g.perCapitaTrans)} 元 | ${fp(g.weight)} | ${fm(g.avgTicket)} 元 | ${fp(g.feeRatio)} |`).join('\n');
+  return `# 产能分析标准文档
+
+## 文档信息
+| 项目 | 内容 |
+|------|------|
+| 版本 | V1.0 |
+| 更新日期 | ${new Date().toLocaleDateString('zh-CN')} |
+| 适用项目 | ${payload.biz} |
+| 生成脚本 | \`generate_productivity_newcomer_dashboards.js\` |
+| HTML 报告 | \`productivity_dashboard.html\` |
+
+---
+
+## 一、关键指标
+| 指标名称 | 公式 | 说明 |
+|---------|------|------|
+| 月度总交易额 | \`sum(totalTransAmount)\` | 来自原始数据表 |
+| 人均交易额 | 月度总交易额 / 一线有效人力 | \`effective_labor\` 按日均有效人力折算 |
+| 月度总手续费 | \`sum(totalHandFees)\` | 来自原始数据表 |
+| 人均手续费 | 月度总手续费 / 一线有效人力 | 同上 |
+| 日人均交易额 | 非零 totalTransAmount 合计 / 同批 workingDays 合计 | 项目最新实际底稿，剔除空员工标识 |
+| 日人均手续费 | 非零 totalHandFees 合计 / 同批 workingDays 合计 | 项目最新实际底稿，剔除空员工标识 |
+| 月度总成功单量 | \`sum(totalOrders)\` | 来自原始数据表 |
+| 人均单量 | 月度总成功单量 / 日均有效人力 | 同上 |
+| 户均 | 月度总交易额 / 月度总成功单量 | 反映单户平均交易额 |
+| 中收比 | 月度总手续费 / 月度总交易额 | 反映手续费产出效率 |
+
+---
+
+## 二、指标口径与计算公式
+### 1. 月度总交易额
+\`\`\`
+月度总交易额 = sum(totalTransAmount)
+人均交易额 = 月度总交易额 / 一线有效人力
+各小组人均交易额 = 各小组总交易额 / 对应小组一线有效人力
+各小组交易额权重 = 各小组总交易额 / 月度总交易额
+\`\`\`
+
+### 2. 月度总手续费
+\`\`\`
+月度总手续费 = sum(totalHandFees)
+人均手续费 = 月度总手续费 / 一线有效人力
+各小组人均手续费 = 各小组总手续费 / 对应小组一线有效人力
+\`\`\`
+
+### 3. 月度总成功单量
+\`\`\`
+月度总成功单量 = sum(totalOrders)
+人均单量 = 月度总成功单量 / 日均有效人力
+\`\`\`
+
+### 4. 户均与中收比
+\`\`\`
+户均 = 月度总交易额 / 月度总成功单量
+各小组户均 = 各小组总交易额 / 各小组总成功单量
+中收比 = 月度总手续费 / 月度总交易额
+各小组中收比 = 各小组总手续费 / 各小组总交易额
+\`\`\`
+
+---
+
+## 三、数据来源与过滤逻辑
+| 数据表 | 用途 |
+|-------|------|
+| \`ods_gz_hnzf_original_data_alldata\` | 交易额、手续费、成功单量（仅使用 \`actu_per=实际\`） |
+| \`ods_gz_hr_attendance\` | 有效人力、hire_date（仅使用 \`actu_per=实际\`） |
+| \`ods_gz_hnzf_draft_data_alldata\` | 小组映射、项目 roster 过滤（仅使用 \`actu_per=实际\`） |
+
+### 特别说明
+- 历史月份原始数据表的 \`businesstype\` 多为空，因此看板采用“同月底稿名单回连原始表”的方式锁定“湖南电销-账分”人员。
+- 原始数据表仅使用 \`actu_per=实际\` 的记录后，再按 \`businessdate + username\` 汇总，以保留 4/5 月出现的负手续费调整行。
+- \`effective_labor\` 是月度人天口径，先按当月自然天数折算为有效人力。
+
+---
+
+## 四、筛选条件
+- 业务日期（\`businessdate\`）：按月份切片器筛选
+- 业务类型：通过底稿表过滤为“${payload.biz}”
+- 记录类型（\`actu_per\`）：仅使用 \`实际\`
+- 小组口径：底稿表 dedupe 后的 \`grouptype\`
+
+---
+
+## 五、样例输出（${payload.sampleMonth}）
+| 指标 | 数值 |
+|------|------|
+| 月度总交易额 | ${fm(s.kpi.totalTrans)} 元 |
+| 人均交易额 | ${fm(s.kpi.perCapitaTrans)} 元 |
+| 月度总手续费 | ${fm(s.kpi.totalFees)} 元 |
+| 人均手续费 | ${fm(s.kpi.perCapitaFees)} 元 |
+| 月度总成功单量 | ${fi(s.kpi.totalOrders)} |
+| 人均单量 | ${fm(s.kpi.perCapitaOrders)} |
+| 户均 | ${fm(s.kpi.avgTicket)} 元 |
+| 中收比 | ${fp(s.kpi.feeRatio)} |
+
+### ${payload.sampleMonth} 小组效率样例
+| 小组 | 小组总交易额 | 小组人均交易额 | 交易额权重 | 户均 | 中收比 |
+|------|--------------|----------------|-----------|------|--------|
+${groupRows}
+`;
+}
+
+function buildNewcomerMarkdown() {
+  return `# 新人分析标准文档
+
+- 以所选自然月为锚点。T 月入职窗口为上月 15 日至所选月月末。T+1 与 T+2 各向前移动一个月。
+- 每个入职窗口同一员工计一次。窗口互有重叠，各自统计。
+- 入职批次当月流失率 = 窗口内入职且在所选自然月离职的人数 ÷ 窗口入职人数。离职日期取 ods_gz_hr_attendance.leave_date。
+- 入职批次人均产能 = 窗口内人员在所选自然月交易额合计 ÷ 同批人员在所选自然月有效人力。有效人力为考勤有效人天合计除以当月自然天数。
+- 六张指标卡展示所选月。两张趋势图各有三条线，范围为截至所选月的近 12 个自然月。
+- 缺分母或未取得源数据的指标留空。
+`;
+}
+
+function buildProductivityHtml(payload, { combinedPreview = false } = {}) {
+  payload.feeLabels = FEE_LABELS;
+  payload.feeBandRanges = FEE_BAND_RANGES;
+  payload.dailyEfficiencyNeedsRefresh = payload.dailyEfficiencyDefinition !== DAILY_EFFICIENCY_DEFINITION;
+  // 只使用新版底稿口径，旧快照的日人均不混入趋势图。
+  for (const row of payload.trend) {
+    const efficiency = payload.monthly[row.month]?.dailyEfficiency;
+    row.dailyPerCapitaTrans = efficiency?.trans?.value ?? null;
+    row.dailyPerCapitaFees = efficiency?.fees?.value ?? null;
+  }
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>产能分析看板</title><script src="./echarts.min.js"></script><style>
+body{margin:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:#f5f1ea;color:#271f18}.wrap{max-width:1500px;margin:18px auto;padding:0 12px;display:grid;gap:18px}.top,.panel{background:#fffaf4;border:1px solid #e5d9c8;border-radius:22px;box-shadow:0 12px 28px rgba(70,45,24,.08)}.top{padding:24px}.row{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}.title{display:grid;gap:10px}.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#6d5d4d;font-weight:700}.title h1{margin:0;font-size:36px;letter-spacing:-.03em}.desc{margin:0;color:#6d5d4d;font-size:15px;line-height:1.7;max-width:920px}.control{min-width:280px;display:grid;gap:8px;align-content:start}.label{font-size:12px;color:#6d5d4d;letter-spacing:.08em;text-transform:uppercase;font-weight:700}.meta{color:#6d5d4d;font-size:13px;line-height:1.7}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{padding:8px 12px;border-radius:999px;background:#fff;border:1px solid #e5d9c8;color:#6d5d4d;font-size:13px}.chip strong{color:#271f18}select{padding:12px 14px;border-radius:14px;border:1px solid #d8c8b5;background:#fff;font-size:15px;font-weight:700}.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-top:16px}.kpi{padding:16px;border:1px solid #eadfce;border-radius:18px;background:linear-gradient(180deg,rgba(255,255,255,.92),rgba(255,248,241,.96));display:grid;gap:8px}.kpi .t{font-size:13px;color:#6d5d4d;font-weight:700}.kpi .v{font-size:30px;font-weight:800;letter-spacing:-.03em}.kpi .f{font-size:13px;color:#6d5d4d;line-height:1.5}.board{display:grid;grid-template-columns:1.14fr .86fr;gap:18px}.stack{display:grid;gap:18px}.panel{padding:18px}.ph{display:flex;justify-content:space-between;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px}.pt{margin:0;font-size:20px}.ps{margin:6px 0 0;color:#6d5d4d;font-size:13px;line-height:1.6;max-width:760px}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}.chart{width:100%;height:340px}.chart.tall{height:460px}.table{overflow:auto;border:1px solid #eadfce;border-radius:16px;background:rgba(255,255,255,.8)}table{width:100%;border-collapse:collapse;font-size:14px}thead{background:rgba(217,177,118,.22)}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #eadfce;white-space:nowrap}tbody tr:last-child td{border-bottom:none}.good{color:#1f7a4f;font-weight:700}.warn{color:#8f5634;font-weight:700}@media(max-width:1320px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.board{grid-template-columns:1fr}}@media(max-width:860px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}.chart,.chart.tall{height:300px}}@media(max-width:560px){.kpis{grid-template-columns:1fr}}</style></head><body><div class="wrap"><section class="top"><div class="row"><div class="title"><div class="eyebrow">Productivity Dashboard</div><h1>产能分析看板</h1></div><div class="control"><div class="label">月份切片器</div><select id="month"></select><div class="meta" id="meta"></div></div></div><div class="kpis" id="kpis"></div></section><section class="board"><div class="stack"><article class="panel"><div class="ph"><div><h2 class="pt">月度总量趋势</h2><p class="ps">同时观察交易额、手续费和成功单量，判断规模变化是否来自产出扩张还是手续费结构变化。</p></div></div><div id="trend" class="chart"></div></article><article class="panel"><div class="ph"><div><h2 class="pt">小组交易额权重</h2>${combinedPreview ? '' : '<p class="ps">按小组展示交易额权重，标签同步给出交易额和权重，便于快速识别主要产能来源。</p>'}</div></div><div id="weight" class="chart tall"></div><div class="table"><table><thead><tr><th>小组</th><th>交易额</th><th>人均交易额</th><th>手续费</th><th>人均手续费</th><th>成功单量</th><th>权重</th><th>户均</th><th>中收比</th></tr></thead><tbody id="groupBody"></tbody></table></div></article></div><div class="stack"><article class="panel"><div class="ph"><div><h2 class="pt">效率趋势</h2><p class="ps">按月对比日人均交易额和日人均手续费。</p><p class="ps" id="effStatus"></p></div></div><div id="eff" class="chart"></div></article><article class="panel"><div class="ph"><h2 class="pt">各小组户均及中收比</h2></div><div id="groupEfficiency" class="chart"></div></article><article class="panel"><div class="ph"><h2 class="pt">一线手续费档位人数</h2><p class="ps" id="feeStatus"></p></div><div id="feeBands" class="chart"></div></article></div></section></div><script>
+const D=${JSON.stringify(payload)};const NF=new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});const money=v=>v == null ? "待补数据" : NF.format(Number(v||0))+' 元';const wan=v=>v == null ? "待补数据" : NF.format(Number(v||0)/10000)+' 万';const pct=v=>NF.format(Number(v||0)*100)+'%';const qty=v=>v == null ? '待补数据' : NF.format(Number(v||0));const cls=v=>Number(v||0)>=.25?'warn':'good';const card=(t,v,f)=>'<div class="kpi"><div class="t">'+t+'</div><div class="v">'+v+'</div><div class="f">'+f+'</div></div>';const C={trend:echarts.init(document.getElementById('trend')),eff:echarts.init(document.getElementById('eff')),weight:echarts.init(document.getElementById('weight')),groupEfficiency:echarts.init(document.getElementById('groupEfficiency')),feeBands:echarts.init(document.getElementById('feeBands'))};
+function meta(month){const m=D.monthly[month];document.getElementById('meta').innerHTML='生成时间：'+D.generatedAt+'<br>默认月份：'+D.defaultMonth+'<br>日均有效人力：'+qty(m.kpi.avgLabor)+' 人';}
+const combinedPreview = ${combinedPreview};
+const scaledMoney = (value, divisor, unit) => value == null ? '待补数据' : NF.format(value / divisor) + ' ' + unit;
+function kpis(month){const m=D.monthly[month];document.getElementById('kpis').innerHTML=[card('月度总交易额',combinedPreview ? scaledMoney(m.kpi.totalTrans, 100000000, '亿元') : wan(m.kpi.totalTrans),'户均 '+money(m.kpi.avgTicket)),card('人均交易额',wan(m.kpi.perCapitaTrans),'一线有效人力 '+qty(m.kpi.frontlineAvg)),card('月度总手续费',wan(m.kpi.totalFees),'中收比 '+pct(m.kpi.feeRatio)),card('人均手续费',combinedPreview ? scaledMoney(m.kpi.perCapitaFees, 10000, '万元') : money(m.kpi.perCapitaFees),'总手续费 '+money(m.kpi.totalFees)),card('月度总成功单量',qty(m.kpi.totalOrders),'人均单量 '+NF.format(Number(m.kpi.perCapitaOrders||0))),card('各小组权重峰值',pct(Math.max(0,...m.groups.map(x=>x.weight))),'头部小组交易额占比')].join('');}
+function trend(){
+  const moneyTooltip = combinedPreview ? { valueFormatter: value => scaledMoney(value, 10000, '万') } : undefined;
+  const ordersTooltip = combinedPreview ? { valueFormatter: value => scaledMoney(value, 1000, 'k') } : undefined;
+  C.trend.setOption({color:['#d9ad70','#b86533','#5f8d77'],tooltip:{trigger:'axis'},legend:{top:0,textStyle:{color:'#725e49'}},grid:{left:70,right:70,top:48,bottom:40},xAxis:{type:'category',data:D.trend.map(x=>x.month),axisLabel:{color:'#725e49'}},yAxis:[{type:'value',axisLabel:{color:'#725e49',formatter:v=>(v/10000).toFixed(0)+'万'},splitLine:{lineStyle:{color:'rgba(109,81,48,.08)'}}},{type:'value',axisLabel:{color:'#725e49',formatter:v=>(v/1000).toFixed(0)+'k'},splitLine:{show:false}}],series:[{name:'总交易额',type:'bar',barWidth:22,tooltip:moneyTooltip,data:D.trend.map(x=>x.totalTrans),itemStyle:{borderRadius:[10,10,0,0],color:'#d9ad70'}},{name:'总手续费',type:'bar',barWidth:22,tooltip:moneyTooltip,data:D.trend.map(x=>x.totalFees),itemStyle:{borderRadius:[10,10,0,0],color:'#b86533'}},{name:'总成功单量',type:'line',smooth:true,yAxisIndex:1,tooltip:ordersTooltip,data:D.trend.map(x=>x.totalOrders),itemStyle:{color:'#5f8d77'}}]});}
+function efficiency(){
+  const fields=[['日人均交易额','dailyPerCapitaTrans'],['日人均手续费','dailyPerCapitaFees']];
+  const values=D.trend.flatMap(row=>fields.map(([,key])=>row[key])).filter(Number.isFinite);
+  // 跨两个数量级时使用对数显示，保留原金额及异常月份，避免单点压扁其他月份。
+  const logScale=values.length>0 && Math.min(...values)>0 && Math.max(...values)/Math.min(...values)>=100;
+  C.eff.setOption({
+    title:values.length?undefined:{text:'暂无可计算的日人均数据',left:'center',top:'middle',textStyle:{fontSize:14}},
+    color:['#c08b54','#579174'],tooltip:{trigger:'axis',valueFormatter:money},legend:{top:0},
+    grid:{left:20,right:22,top:58,bottom:35,containLabel:true},
+    xAxis:{type:'category',data:D.trend.map(row=>row.month)},
+    yAxis:{type:logScale?'log':'value',name:logScale?'元/人天（对数）':'元/人天',
+      axisLabel:{formatter:v=>Math.abs(Number(v))>=10000?wan(v):fmtAxis(v)}},
+    series:fields.map(([name,key])=>({name,type:'line',connectNulls:false,data:D.trend.map(row=>row[key]??null)}))
+  });
+}
+function fmtAxis(value){return Number(value).toLocaleString('zh-CN',{maximumFractionDigits:2});}
+function structure(month){
+  const m=D.monthly[month];
+  const assignedGroups=m.groups.filter(row=>row.group!=='未分组');
+  C.groupEfficiency.setOption({color:['#c08b54','#579174'],tooltip:{trigger:'axis'},legend:{top:0},grid:{left:65,right:55,bottom:62},xAxis:{type:'category',data:assignedGroups.map(row=>row.group),axisLabel:{rotate:20}},yAxis:[{type:'value',name:'元/单'},{type:'value',name:'中收比',axisLabel:{formatter:v=>pct(v)}}],series:[{name:'户均',type:'bar',data:assignedGroups.map(row=>row.avgTicket)},{name:'中收比',type:'line',yAxisIndex:1,data:assignedGroups.map(row=>row.feeRatio)}]});
+  const coverage=m.feeCoverage;
+  const hasCounts=m.feeCounts?.length===D.feeLabels.length;
+  const status=hasCounts
+    ? '已分档 '+(coverage.eligible-coverage.missing)+' / '+coverage.eligible+' 人 · 零及负数计入一档'
+    : !coverage || coverage.fieldMissing ? '待刷新：底稿 feesOverFive'
+      : coverage.eligible ? '当月一线人员的 feesOverFive 均缺失' : '当月底稿未识别到一线人员';
+  document.getElementById('feeStatus').textContent=status;
+  C.feeBands.setOption({color:['#c08b54'],tooltip:{trigger:'axis',formatter:points=>{
+    const bar=points[0];
+    return bar.name+'（'+D.feeBandRanges[bar.dataIndex]+' 万元）<br>人数：'+bar.value;
+  }},grid:{left:48,right:20,top:32,bottom:40},xAxis:{type:'category',data:D.feeLabels},yAxis:{type:'value',minInterval:1},series:[{name:'人数',type:'bar',label:{show:true,position:'top'},data:hasCounts?m.feeCounts:[]}]});
+}
+function weight(month){
+  const groups = D.monthly[month].groups;
+  const visibleGroups = combinedPreview ? groups.filter(row => row.group !== '未分组') : groups;
+  const gs = [...visibleGroups].sort((a,b) => a.trans-b.trans);
+  C.weight.setOption({tooltip:{trigger:'axis',axisPointer:{type:'shadow'},formatter:p=>{const x=gs[p[0].dataIndex];return[x.group,'交易额：'+money(x.trans),'交易额权重：'+pct(x.weight),'人均交易额：'+money(x.perCapitaTrans),'人均手续费：'+money(x.perCapitaFees),'户均：'+money(x.avgTicket),'中收比：'+pct(x.feeRatio)].join('<br>')}},grid:{left:116,right:170,top:26,bottom:26},xAxis:{type:'value',axisLabel:{color:'#725e49',formatter:v=>(v*100).toFixed(0)+'%'},splitLine:{lineStyle:{color:'rgba(109,81,48,.08)'}}},yAxis:{type:'category',data:gs.map(x=>x.group),axisLine:{show:false},axisTick:{show:false},axisLabel:{color:'#725e49',fontSize:14}},series:[{type:'bar',barWidth:32,clip:false,data:gs.map(x=>({value:x.weight,trans:x.trans})),label:{show:true,position:'right',distance:10,color:'#8f5634',fontSize:13,formatter:p=>wan(p.data.trans)+' / '+pct(p.data.value)},itemStyle:{borderRadius:[16,16,16,16],color:new echarts.graphic.LinearGradient(0,0,1,0,[{offset:0,color:'#edd29d'},{offset:1,color:'#b96d39'}])}}]});document.getElementById('groupBody').innerHTML=visibleGroups.map(x=>'<tr><td>'+x.group+'</td><td>'+money(x.trans)+'</td><td>'+money(x.perCapitaTrans)+'</td><td>'+money(x.fees)+'</td><td>'+money(x.perCapitaFees)+'</td><td>'+qty(x.orders)+'</td><td class="'+cls(x.weight)+'">'+pct(x.weight)+'</td><td>'+money(x.avgTicket)+'</td><td>'+pct(x.feeRatio)+'</td></tr>').join('');}
+
+function efficiencyStatus(month){
+  const efficiency=D.monthly[month].dailyEfficiency;
+  const summary=(name,metric)=>{
+    if(metric?.employeeCount==null) return name+'待刷新底稿字段';
+    if(!metric.employeeCount) return name+'无非零记录';
+    if(metric.missingWorkingDays) return name+'对应 '+qty(metric.missingWorkingDays)+' 人缺底稿工作天数';
+    return name+'对应 '+qty(metric.employeeCount)+' 人、'+qty(metric.workingDays)+' 人天；'+money(metric.value);
+  };
+  const message=D.dailyEfficiencyNeedsRefresh?'（改口径前快照，待刷新）':'';
+  document.getElementById('effStatus').textContent=month+message+'：'+summary('交易额',efficiency?.trans)+' / '+summary('手续费',efficiency?.fees);
+}
+
+function refresh(month){meta(month);kpis(month);structure(month);weight(month);efficiencyStatus(month);}const month=document.getElementById('month');month.innerHTML=D.months.map(m=>'<option value="'+m+'">'+m+'</option>').join('');month.value=D.defaultMonth;trend();efficiency();refresh(D.defaultMonth);month.addEventListener('change',e=>refresh(e.target.value));window.addEventListener('resize',()=>Object.values(C).forEach(c=>c.resize()));</script></body></html>`;
+}
+
+function buildNewcomerHtml(payload, { combinedPreview = false } = {}) {
+  const view = { biz: payload.biz, generatedAt: payload.generatedAt, months: payload.months,
+    defaultMonth: payload.defaultMonth, stageLabels: STAGES, monthly: {} };
+  for (const month of payload.months) {
+    const row = payload.monthly[month];
+    const cohorts = row?.cohorts?.every((cohort, index) => cohort.label === STAGES[index]) ? row.cohorts : null;
+    view.monthly[month] = { cohorts, periods: Array.from({length:12},(_,i)=>shiftMonth(month,i-11)) };
+  }
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>新人分析看板</title><script src="./echarts.min.js"></script><style>
+body{margin:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:#f4f0eb;color:#251f19}.wrap{max-width:1500px;margin:18px auto;padding:0 12px;display:grid;gap:18px}.top,.panel{background:#fffaf4;border:1px solid #e5d9c8;border-radius:22px;box-shadow:0 12px 28px rgba(70,45,24,.08)}.top{padding:24px}.row{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}.title{display:grid;gap:10px}.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#6d5d4d;font-weight:700}.title h1{margin:0;font-size:36px;letter-spacing:-.03em}.desc{margin:0;color:#6d5d4d;font-size:15px;line-height:1.7;max-width:920px}.control{min-width:280px;display:grid;gap:8px;align-content:start}.label{font-size:12px;color:#6d5d4d;letter-spacing:.08em;text-transform:uppercase;font-weight:700}.meta{color:#6d5d4d;font-size:13px;line-height:1.7}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{padding:8px 12px;border-radius:999px;background:#fff;border:1px solid #e5d9c8;color:#6d5d4d;font-size:13px}.chip strong{color:#251f19}select{padding:12px 14px;border-radius:14px;border:1px solid #d8c8b5;background:#fff;font-size:15px;font-weight:700}.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-top:16px}.kpi{padding:16px;border:1px solid #eadfce;border-radius:18px;background:linear-gradient(180deg,rgba(255,255,255,.92),rgba(255,248,241,.96));display:grid;gap:8px}.kpi .t{font-size:13px;color:#6d5d4d;font-weight:700}.kpi .v{font-size:30px;font-weight:800;letter-spacing:-.03em}.kpi .f{font-size:13px;color:#6d5d4d;line-height:1.5}.board{display:grid;grid-template-columns:1fr;gap:18px}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}.stack{display:grid;gap:18px}.panel{padding:18px}.ph{display:flex;justify-content:space-between;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px}.pt{margin:0;font-size:20px}.ps{margin:6px 0 0;color:#6d5d4d;font-size:13px;line-height:1.6;max-width:760px}.chart{width:100%;height:340px}.chart.tall{height:430px}.table{overflow:auto;border:1px solid #eadfce;border-radius:16px;background:rgba(255,255,255,.8)}table{width:100%;border-collapse:collapse;font-size:14px}thead{background:rgba(160,124,83,.18)}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #eadfce;white-space:nowrap}tbody tr:last-child td{border-bottom:none}.tag{display:inline-flex;padding:4px 8px;border-radius:999px;background:rgba(185,109,57,.1);color:#8f5634;font-weight:700}.good{color:#1f7a4f;font-weight:700}@media(max-width:1320px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}.chart,.chart.tall{height:300px}}@media(max-width:560px){.kpis{grid-template-columns:1fr}}
+</style></head><body><div class="wrap">
+<section class="top"><div class="row"><h1>新人分析看板</h1><div class="control"><label class="label" for="month">月份切片器</label><select id="month"></select><div class="meta" id="meta"></div></div></div><div class="kpis" id="kpis"></div></section>
+<section class="board"><article class="panel"><h2 class="pt">入职批次流失率近12个月</h2><div class="chart" id="turnoverChart"></div></article><article class="panel"><h2 class="pt">入职批次人均产能近12个月</h2><div class="chart" id="productivityChart"></div></article></section></div>
+<script>
+const D = ${JSON.stringify(view)};
+const C={turnover:echarts.init(document.getElementById('turnoverChart')),productivity:echarts.init(document.getElementById('productivityChart'))};
+const fmt=new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const rate=v=>Number.isFinite(v)?fmt.format(v*100)+'%':'待补数据';
+const money=v=>Number.isFinite(v)?fmt.format(v)+' 元/人':'待补数据';
+const combinedPreview = ${combinedPreview};
+const productivityCardMoney = combinedPreview
+  ? value => Number.isFinite(value) ? fmt.format(value / 10000) + ' 万元/人' : '待补数据'
+  : money;
+const card=(title,value,foot)=>'<div class="kpi"><div class="t">'+title+'</div><div class="v">'+value+'</div>'+
+  (foot ? '<div class="f">'+foot+'</div>' : '')+'</div>';
+function renderChart(key,month,formatter){
+  const periods=D.monthly[month].periods;
+  C[key].setOption({color:['#c08b54','#579174','#867399'],tooltip:{trigger:'axis',valueFormatter:formatter},legend:{top:0},grid:{left:80,right:25,top:45,bottom:50},
+    xAxis:{type:'category',data:periods,axisLabel:{rotate:25}},yAxis:{type:'value',axisLabel:{formatter}},
+    series:D.stageLabels.map((name,index)=>({name,type:'line',connectNulls:false,data:periods.map(period=>D.monthly[period]?.cohorts?.[index]?.[key]??null)}))});
+}
+function render(month){
+  const row=D.monthly[month];
+  document.getElementById('meta').textContent=month+(row.cohorts ? '' : ' · 待刷新入职、离职及产能数据');
+  const groups=D.stageLabels.map((label,index)=>row.cohorts?.[index]??{label});
+  document.getElementById('kpis').innerHTML=groups.map(cohort=>card(cohort.label+'流失率',rate(cohort.turnover),Number.isFinite(cohort.departed)?cohort.departed+' 人离职 / '+cohort.hires+' 人入职':'所选自然月离职')).join('')
+    +groups.map(cohort=>card(cohort.label+'人均产能',productivityCardMoney(cohort.productivity),combinedPreview ? '' : '所选自然月交易额 / 有效人力')).join('');
+  renderChart('turnover',month,rate);renderChart('productivity',month,money);
+}
+const selector=document.getElementById('month');
+selector.innerHTML=D.months.map(month=>'<option value="'+month+'">'+month+'</option>').join('');
+selector.value=D.defaultMonth;render(D.defaultMonth);selector.addEventListener('change',event=>render(event.target.value));
+window.addEventListener('resize',()=>Object.values(C).forEach(chart=>chart.resize()));
+</script></body></html>`;
+}
+
+async function main() {
+  const conn = await mysql.createConnection(cfg());
+  try {
+    ensureOutputAssets();
+    const src = await fetchAll(conn);
+    const productivity = buildProductivityPayload(src);
+    const newcomer = buildNewcomerPayload(src);
+    fs.mkdirSync(path.dirname(PROD_DOC), { recursive: true });
+    fs.mkdirSync(OUT, { recursive: true });
+    fs.writeFileSync(PROD_DOC, buildProductivityMarkdown(productivity), 'utf8');
+    fs.writeFileSync(NEW_DOC, buildNewcomerMarkdown(newcomer), 'utf8');
+    fs.writeFileSync(PROD_HTML, buildProductivityHtml(productivity), 'utf8');
+    fs.writeFileSync(NEW_HTML, buildNewcomerHtml(newcomer), 'utf8');
+    console.log(`已生成：${PROD_DOC}`);
+    console.log(`已生成：${NEW_DOC}`);
+    console.log(`已生成：${PROD_HTML}`);
+    console.log(`已生成：${NEW_HTML}`);
+    console.log(`产能默认月份：${productivity.defaultMonth}`);
+    console.log(`新人默认月份：${newcomer.defaultMonth}`);
+  } finally {
+    await conn.end();
+  }
+}
+
+module.exports = { buildProductivityPayload, buildNewcomerPayload, buildProductivityHtml, buildNewcomerHtml, buildProductivityMarkdown, buildNewcomerMarkdown };
+if (require.main === module) main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
