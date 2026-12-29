@@ -417,7 +417,7 @@ function buildNewcomerMarkdown() {
 - 入职批次当月流失率 = 窗口内入职且在所选自然月离职的人数 ÷ 窗口入职人数。离职日期取 ods_gz_hr_attendance.leave_date。
 - 入职批次人均产能 = 窗口内人员在所选自然月交易额合计 ÷ 同批人员在所选自然月有效人力。有效人力为考勤有效人天合计除以当月自然天数。
 - 六张指标卡展示所选月。两张趋势图各有三条实际值折线，范围为截至所选月的近 12 个自然月。
-- 流失率基准按 T 月、T+1 月、T+2 月分别计算，为所选自然月之前连续 6 个完整自然月的月度流失率算术平均。0% 为有效值，任一月份缺数则该批次基准留空。流失率图以同色虚线显示基准，指标卡以百分点显示所选月和基准的差。
+- 流失率基准按 T 月、T+1 月、T+2 月逐月计算。每个月的基准为其前 6 个完整自然月的离职人数合计 ÷ 入职人数合计。已确认的 0 人计入，任一月缺人数或 6 个月入职合计为 0 时留空。趋势图以同色平滑虚线连接各月基准，指标卡以百分点显示所选月与该月基准的差。
 - 缺分母或未取得源数据的指标留空。
 `;
 }
@@ -508,7 +508,7 @@ function buildNewcomerHtml(payload, { combinedPreview = false } = {}) {
 body{margin:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:#f4f0eb;color:#251f19}.wrap{max-width:1500px;margin:18px auto;padding:0 12px;display:grid;gap:18px}.top,.panel{background:#fffaf4;border:1px solid #e5d9c8;border-radius:22px;box-shadow:0 12px 28px rgba(70,45,24,.08)}.top{padding:24px}.row{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}.title{display:grid;gap:10px}.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#6d5d4d;font-weight:700}.title h1{margin:0;font-size:36px;letter-spacing:-.03em}.desc{margin:0;color:#6d5d4d;font-size:15px;line-height:1.7;max-width:920px}.control{min-width:280px;display:grid;gap:8px;align-content:start}.label{font-size:12px;color:#6d5d4d;letter-spacing:.08em;text-transform:uppercase;font-weight:700}.meta{color:#6d5d4d;font-size:13px;line-height:1.7}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{padding:8px 12px;border-radius:999px;background:#fff;border:1px solid #e5d9c8;color:#6d5d4d;font-size:13px}.chip strong{color:#251f19}select{padding:12px 14px;border-radius:14px;border:1px solid #d8c8b5;background:#fff;font-size:15px;font-weight:700}.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-top:16px}.kpi{padding:16px;border:1px solid #eadfce;border-radius:18px;background:linear-gradient(180deg,rgba(255,255,255,.92),rgba(255,248,241,.96));display:grid;gap:8px}.kpi .t{font-size:13px;color:#6d5d4d;font-weight:700}.kpi .v{font-size:30px;font-weight:800;letter-spacing:-.03em}.kpi .f{font-size:13px;color:#6d5d4d;line-height:1.5}.board{display:grid;grid-template-columns:1fr;gap:18px}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}.stack{display:grid;gap:18px}.panel{padding:18px}.ph{display:flex;justify-content:space-between;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px}.pt{margin:0;font-size:20px}.ps{margin:6px 0 0;color:#6d5d4d;font-size:13px;line-height:1.6;max-width:760px}.chart{width:100%;height:340px}.chart.tall{height:430px}.table{overflow:auto;border:1px solid #eadfce;border-radius:16px;background:rgba(255,255,255,.8)}table{width:100%;border-collapse:collapse;font-size:14px}thead{background:rgba(160,124,83,.18)}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #eadfce;white-space:nowrap}tbody tr:last-child td{border-bottom:none}.tag{display:inline-flex;padding:4px 8px;border-radius:999px;background:rgba(185,109,57,.1);color:#8f5634;font-weight:700}.good{color:#1f7a4f;font-weight:700}@media(max-width:1320px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}.chart,.chart.tall{height:300px}}@media(max-width:560px){.kpis{grid-template-columns:1fr}}
 </style></head><body><div class="wrap">
 <section class="top"><div class="row"><h1>新人分析看板</h1><div class="control"><label class="label" for="month">月份切片器</label><select id="month"></select><div class="meta" id="meta"></div></div></div><div class="kpis" id="kpis"></div></section>
-<section class="board"><article class="panel"><h2 class="pt">入职批次流失率近12个月</h2><p class="ps">虚线为各批次在所选月之前 6 个完整自然月的月度流失率平均值。</p><div class="chart" id="turnoverChart"></div></article><article class="panel"><h2 class="pt">入职批次人均产能近12个月</h2><div class="chart" id="productivityChart"></div></article></section></div>
+<section class="board"><article class="panel"><h2 class="pt">入职批次流失率近12个月</h2><p class="ps">虚线为各月的前 6 个月基准，按离职人数合计 ÷ 入职人数合计计算。</p><div class="chart" id="turnoverChart"></div></article><article class="panel"><h2 class="pt">入职批次人均产能近12个月</h2><div class="chart" id="productivityChart"></div></article></section></div>
 <script>
 const D = ${JSON.stringify(view)};
 const C={turnover:echarts.init(document.getElementById('turnoverChart')),productivity:echarts.init(document.getElementById('productivityChart'))};
@@ -522,14 +522,22 @@ const productivityCardMoney = combinedPreview
 const card=(title,value,foot)=>'<div class="kpi"><div class="t">'+title+'</div><div class="v">'+value+'</div>'+
   (foot ? '<div class="f">'+foot+'</div>' : '')+'</div>';
 const stageColors = ['#c08b54','#579174','#867399'];
-function turnoverBaselines(periods) {
-  // 最后一个周期是当前所选月，基准仅使用此前连续六个月。
-  const reference = periods.slice(-7, -1);
+function turnoverBaselines(month) {
+  const [year, monthNumber] = month.split('-').map(Number);
+  // 每个趋势点使用它自己的前六个自然月，基准可以读取横轴起点之前的月份。
+  const reference = Array.from({length:6}, (_, index) =>
+    new Date(Date.UTC(year, monthNumber - 7 + index, 1)).toISOString().slice(0, 7));
   return D.stageLabels.map((_, index) => {
-    const rates = reference.map(period => D.monthly[period]?.cohorts?.[index]?.turnover);
-    return rates.length === 6 && rates.every(Number.isFinite)
-      ? rates.reduce((total, value) => total + value, 0) / rates.length
-      : null;
+    let departed = 0;
+    let hires = 0;
+    for (const period of reference) {
+      const cohort = D.monthly[period]?.cohorts?.[index];
+      if (!Number.isInteger(cohort?.departed) || !Number.isInteger(cohort?.hires)
+          || cohort.departed < 0 || cohort.hires < cohort.departed) return null;
+      departed += cohort.departed;
+      hires += cohort.hires;
+    }
+    return hires > 0 ? departed / hires : null;
   });
 }
 
@@ -543,29 +551,32 @@ function baselineText(actual, baseline) {
   return label + '<br>' + (difference > 0 ? '高于' : '低于') + '基准 ' + fmt.format(points) + ' 个百分点';
 }
 
-function renderChart(key,month,formatter,baselines){
+function renderChart(key,month,formatter,baselineHistory){
   const periods=D.monthly[month].periods;
-  const series = D.stageLabels.map((name, index) => {
-    const line = {name,type:'line',connectNulls:false,data:periods.map(period=>D.monthly[period]?.cohorts?.[index]?.[key]??null)};
-    if (baselines) {
-      const baseline = baselines[index];
-      line.markLine = {
-        symbol: 'none',
-        silent: true,
-        label: {show:false},
-        lineStyle: {type:'dashed',color:stageColors[index],opacity:0.85},
-        data: baseline === null ? [] : [[{coord:[periods.at(-7), baseline]}, {coord:[month, baseline]}]],
-      };
-    }
-    return line;
-  });
-  C[key].setOption({color:stageColors,tooltip:{trigger:'axis',valueFormatter:formatter},legend:{top:0},grid:{left:80,right:25,top:45,bottom:50},
+  const series = D.stageLabels.map((name, index) => ({
+    name,type:'line',connectNulls:false,data:periods.map(period=>D.monthly[period]?.cohorts?.[index]?.[key]??null),
+  }));
+  if (baselineHistory) {
+    series.push(...D.stageLabels.map((label, index) => ({
+      name: label+'基准',
+      type:'line',
+      smooth: true,
+      smoothMonotone: 'x',
+      showSymbol: false,
+      connectNulls: false,
+      data: baselineHistory.map(values => values[index]),
+      lineStyle: {type:'dashed',color:stageColors[index],opacity:0.85},
+      itemStyle: {color:stageColors[index]},
+    })));
+  }
+  C[key].setOption({color:stageColors,tooltip:{trigger:'axis',valueFormatter:formatter},legend:{top:0,type:baselineHistory?'scroll':'plain'},grid:{left:80,right:25,top:45,bottom:50},
     xAxis:{type:'category',data:periods,axisLabel:{rotate:25}},yAxis:{type:'value',axisLabel:{formatter}},
     series});
 }
 function render(month){
   const row=D.monthly[month];
-  const baselines = turnoverBaselines(row.periods);
+  const baselineHistory = row.periods.map(turnoverBaselines);
+  const baselines = baselineHistory.at(-1);
   document.getElementById('meta').textContent=month+(row.cohorts ? '' : ' · 待刷新入职、离职及产能数据');
   const groups=D.stageLabels.map((label,index)=>row.cohorts?.[index]??{label});
   document.getElementById('kpis').innerHTML=groups.map((cohort, index) => {
@@ -573,7 +584,7 @@ function render(month){
     return card(cohort.label+'流失率',rate(cohort.turnover),counts+'<br>'+baselineText(cohort.turnover, baselines[index]));
   }).join('')
     +groups.map(cohort=>card(cohort.label+'人均产能',productivityCardMoney(cohort.productivity),combinedPreview ? '' : '所选自然月交易额 / 有效人力')).join('');
-  renderChart('turnover',month,rate,baselines);renderChart('productivity',month,money);
+  renderChart('turnover',month,rate,baselineHistory);renderChart('productivity',month,money);
 }
 const selector=document.getElementById('month');
 selector.innerHTML=D.months.map(month=>'<option value="'+month+'">'+month+'</option>').join('');
