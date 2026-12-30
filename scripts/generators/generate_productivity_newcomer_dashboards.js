@@ -420,10 +420,10 @@ function buildNewcomerMarkdown() {
 - 入职批次当月流失率 = 窗口内入职且在所选自然月离职的人数 ÷ 窗口入职人数。离职日期取 ods_gz_hr_attendance.leave_date。
 - 入职批次人均产能 = 窗口内人员在所选自然月交易额合计 ÷ 同批人员在所选自然月有效人力。有效人力为考勤有效人天合计除以当月自然天数。
 - 六张指标卡展示所选月。流失率趋势展示截至所选月的近 12 个自然月。
-- 当月新人产能分布按 T 月、T+1 月、T+2 月展示个人当月交易额（万元）。交易额取实际底稿名单内同月同员工的原始交易额汇总，每个点代表一名员工。已记录的零交易额画在 0，缺金额的员工不画点。
-- 点击点位后展示对应员工的姓名、该批次入职日期、所选自然月离职状态和交易额。沿用现有员工标识。若同一员工有多个符合窗口的入职日期，列出这些日期，保留一人一个点。若缺离职字段，状态显示「待核实」。实名下钻字段随公开快照发布。
+- 当月新人产能分布按 T 月、T+1 月、T+2 月展示个人当月交易额 ÷ 实出勤天数（万元/天）。交易额取实际底稿名单内同月同员工的原始交易额汇总。交易额为 0 且实出勤大于 0 时画在 0，交易额缺失或实出勤缺失、为 0 时不画点。
+- 点击点位后展示对应员工的姓名、该批次入职日期、所选自然月离职状态、实出勤天数、交易额和日均交易额。沿用现有员工标识。若同一员工有多个符合窗口的入职日期，列出这些日期，保留一人一个点。若缺离职字段，状态显示「待核实」。实名下钻字段随公开快照发布。
 - 当月实出勤天数取 ods_gz_hr_attendance.actualworkingDay，按同月同员工关联，沿用同人同月最大非负有效值。0 天按实显示，缺值显示「暂无数据」。
-- 散点图按三个批次分别绘制交易额基准线。基准 = 所选月之前 6 个完整自然月的个人交易额合计 ÷ 有交易额记录的人次。零交易额计入，缺金额的记录剔除。基准期月快照不完整或没有有效记录时，对应基准线留空。
+- 散点图按三个批次分别绘制日均交易额基准线。基准 = 所选月之前 6 个完整自然月的有效交易额合计 ÷ 同批记录的有效实出勤天数合计。零交易额且出勤大于 0 的记录计入。基准期月快照不完整或没有有效记录时，基准线留空。
 - 流失率基准按 T 月、T+1 月、T+2 月逐月计算。每个月的基准为其前 6 个完整自然月的离职人数合计 ÷ 入职人数合计。已确认的 0 人计入，任一月缺人数或 6 个月入职合计为 0 时留空。趋势图以同色平滑虚线连接各月基准，指标卡以百分点显示所选月与该月基准的差。
 - 缺分母或未取得源数据的指标留空。
 `;
@@ -523,13 +523,16 @@ function buildNewcomerHtml(payload, { combinedPreview = false } = {}) {
       <h3 class="pt">员工当月明细</h3>
       <div class="table">
         <table>
-          <thead><tr><th scope="col">姓名</th><th scope="col">入职时间</th><th scope="col">当月是否离职</th>${hasActualAttendanceDetails ? '<th scope="col">当月实出勤天数</th>' : ''}<th scope="col">当月交易额</th></tr></thead>
-          <tbody><tr><td id="drillName"></td><td id="drillHireDate"></td><td id="drillDeparture"></td>${hasActualAttendanceDetails ? '<td id="drillActualDays"></td>' : ''}<td id="drillAmount"></td></tr></tbody>
+          <thead><tr><th scope="col">姓名</th><th scope="col">入职时间</th><th scope="col">当月是否离职</th>${hasActualAttendanceDetails ? '<th scope="col">当月实出勤天数</th>' : ''}<th scope="col">当月交易额</th>${hasActualAttendanceDetails ? '<th scope="col">日均交易额</th>' : ''}</tr></thead>
+          <tbody><tr><td id="drillName"></td><td id="drillHireDate"></td><td id="drillDeparture"></td>${hasActualAttendanceDetails ? '<td id="drillActualDays"></td>' : ''}<td id="drillAmount"></td>${hasActualAttendanceDetails ? '<td id="drillDailyAmount"></td>' : ''}</tr></tbody>
         </table>
       </div>
     </div>` : '';
+  const distributionNote = hasActualAttendanceDetails
+    ? '虚线为各批次前 6 个完整月的有效交易额合计 ÷ 同批实出勤天数合计。实出勤为 0 或缺失的记录不绘制。'
+    : '虚线为各批次前 6 个完整月的个人平均交易额，零值计入，缺失剔除。';
   const productivityPanel = hasDistributions
-    ? '<h2 class="pt">当月新人产能分布</h2><p class="ps">虚线为各批次前 6 个完整月的个人平均交易额，零值计入，缺失剔除。</p><p class="ps" id="distributionStatus"></p>'
+    ? '<h2 class="pt">当月新人产能分布</h2><p class="ps">' + distributionNote + '</p><p class="ps" id="distributionStatus"></p>'
     : '<h2 class="pt">入职批次人均产能近12个月</h2>';
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>新人分析看板</title><script src="./echarts.min.js"></script><style>
 body{margin:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:#f4f0eb;color:#251f19}.wrap{max-width:1500px;margin:18px auto;padding:0 12px;display:grid;gap:18px}.top,.panel{background:#fffaf4;border:1px solid #e5d9c8;border-radius:22px;box-shadow:0 12px 28px rgba(70,45,24,.08)}.top{padding:24px}.row{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}.title{display:grid;gap:10px}.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#6d5d4d;font-weight:700}.title h1{margin:0;font-size:36px;letter-spacing:-.03em}.desc{margin:0;color:#6d5d4d;font-size:15px;line-height:1.7;max-width:920px}.control{min-width:280px;display:grid;gap:8px;align-content:start}.label{font-size:12px;color:#6d5d4d;letter-spacing:.08em;text-transform:uppercase;font-weight:700}.meta{color:#6d5d4d;font-size:13px;line-height:1.7}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{padding:8px 12px;border-radius:999px;background:#fff;border:1px solid #e5d9c8;color:#6d5d4d;font-size:13px}.chip strong{color:#251f19}select{padding:12px 14px;border-radius:14px;border:1px solid #d8c8b5;background:#fff;font-size:15px;font-weight:700}.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-top:16px}.kpi{padding:16px;border:1px solid #eadfce;border-radius:18px;background:linear-gradient(180deg,rgba(255,255,255,.92),rgba(255,248,241,.96));display:grid;gap:8px}.kpi .t{font-size:13px;color:#6d5d4d;font-weight:700}.kpi .v{font-size:30px;font-weight:800;letter-spacing:-.03em}.kpi .f{font-size:13px;color:#6d5d4d;line-height:1.5}.board{display:grid;grid-template-columns:1fr;gap:18px}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}.stack{display:grid;gap:18px}.panel{padding:18px}.ph{display:flex;justify-content:space-between;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px}.pt{margin:0;font-size:20px}.ps{margin:6px 0 0;color:#6d5d4d;font-size:13px;line-height:1.6;max-width:760px}.chart{width:100%;height:340px}.chart.tall{height:430px}.table{overflow:auto;border:1px solid #eadfce;border-radius:16px;background:rgba(255,255,255,.8)}table{width:100%;border-collapse:collapse;font-size:14px}thead{background:rgba(160,124,83,.18)}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #eadfce;white-space:nowrap}tbody tr:last-child td{border-bottom:none}.tag{display:inline-flex;padding:4px 8px;border-radius:999px;background:rgba(185,109,57,.1);color:#8f5634;font-weight:700}.good{color:#1f7a4f;font-weight:700}@media(max-width:1320px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}.chart,.chart.tall{height:300px}}@media(max-width:560px){.kpis{grid-template-columns:1fr}}
@@ -544,6 +547,7 @@ const rate=v=>Number.isFinite(v)?fmt.format(v*100)+'%':'待补数据';
 const money=v=>Number.isFinite(v)?fmt.format(v)+' 元/人':'待补数据';
 const combinedPreview = ${combinedPreview};
 const hasDistributions = ${hasDistributions};
+const useDailyTransactions = ${hasActualAttendanceDetails};
 const productivityCardMoney = combinedPreview
   ? value => Number.isFinite(value) ? fmt.format(value / 10000) + ' 万元/人' : '待补数据'
   : money;
@@ -552,12 +556,13 @@ const card=(title,value,foot)=>'<div class="kpi"><div class="t">'+title+'</div><
 const stageColors = ['#c08b54','#579174','#867399'];
 const transactionDrilldown = document.getElementById('transactionDrilldown');
 const drillActualDays = document.getElementById('drillActualDays');
+const drillDailyAmount = document.getElementById('drillDailyAmount');
 const dayFormat = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:6});
 let selectedMonth;
 if (transactionDrilldown) {
   C.productivity.on('click', 'series.scatter', point => {
-    // 用当前月份、系列和点位序号定位，等额交易各自对应原员工。
-    const detail = D.monthly[selectedMonth]?.cohorts?.[point.seriesIndex]?.transactionDetails?.[point.dataIndex];
+    // 过滤无有效出勤的点位后，仍按原明细序号定位员工。
+    const detail = D.monthly[selectedMonth]?.cohorts?.[point.seriesIndex]?.transactionDetails?.[point.data?.detailIndex];
     if (!detail) {
       transactionDrilldown.hidden = true;
       return;
@@ -568,6 +573,8 @@ if (transactionDrilldown) {
     if (drillActualDays) drillActualDays.textContent = Number.isFinite(detail.actualWorkingDays)
       ? dayFormat.format(detail.actualWorkingDays) + ' 天' : '暂无数据';
     document.getElementById('drillAmount').textContent = fmt.format(detail.amount / 10000) + ' 万元';
+    if (drillDailyAmount) drillDailyAmount.textContent = canCalculateDaily(detail)
+      ? fmt.format(detail.amount / detail.actualWorkingDays / 10000) + ' 万元/天' : '暂无数据';
     transactionDrilldown.hidden = false;
     if (combinedPreview) {
       transactionDrilldown.dispatchEvent(new Event('dashboard-reveal',{bubbles:true}));
@@ -632,8 +639,23 @@ function renderChart(key,month,formatter,baselineHistory){
     series});
 }
 
+function canCalculateDaily(detail) {
+  return Number.isFinite(detail?.amount) && Number.isFinite(detail.actualWorkingDays) && detail.actualWorkingDays > 0;
+}
+
 function distributionBaselines(reference) {
   return D.stageLabels.map((_, index) => {
+    if (useDailyTransactions) {
+      const months = reference.map(month => D.monthly[month]?.cohorts?.[index]?.transactionDetails);
+      if (!months.every(Array.isArray)) return null;
+      let amount = 0;
+      let days = 0;
+      for (const detail of months.flat().filter(canCalculateDaily)) {
+        amount += detail.amount;
+        days += detail.actualWorkingDays;
+      }
+      return days > 0 ? amount / days / 10000 : null;
+    }
     const batches = reference.map(month => D.monthly[month]?.cohorts?.[index]?.transactionAmounts);
     if (!batches.every(Array.isArray)) return null;
     const amounts = batches.flat().filter(Number.isFinite);
@@ -644,41 +666,48 @@ function distributionBaselines(reference) {
 function renderDistribution(month, cohorts) {
   const reference = priorSixMonths(month);
   const baselines = distributionBaselines(reference);
+  const unit = useDailyTransactions ? '万元/天' : '万元';
+  const metric = useDailyTransactions ? '个人日均交易额' : '个人当月交易额';
   const series = D.stageLabels.map((name, index) => {
-    const amounts = cohorts?.[index]?.transactionAmounts ?? [];
+    const cohort = cohorts?.[index];
+    const amounts = cohort?.transactionAmounts ?? [];
     const baseline = baselines[index];
+    // 小幅横向错开重叠点，并保留原明细序号供点击下钻。
+    const data = amounts.flatMap((amount, detailIndex) => {
+      const detail = cohort?.transactionDetails?.[detailIndex];
+      if (useDailyTransactions && !canCalculateDaily(detail)) return [];
+      const value = useDailyTransactions ? detail.amount / detail.actualWorkingDays : amount;
+      const offset = amounts.length > 1 ? ((detailIndex * 0.61803398875) % 1 - 0.5) * 0.44 : 0;
+      return [{value:[index + offset,value / 10000],detailIndex}];
+    });
     return {
       name,
       type:'scatter',
       symbolSize:9,
       itemStyle:{color:stageColors[index],opacity:0.8},
-      // 小幅横向错开重叠点，纵坐标保留每笔个人月度汇总的原值。
-      data: amounts.map((value, point) => [
-        index + (amounts.length > 1 ? ((point * 0.61803398875) % 1 - 0.5) * 0.44 : 0),
-        value / 10000,
-      ]),
+      data,
       markLine: {
         silent:true,
         symbol:'none',
         lineStyle:{type:'dashed',color:stageColors[index],width:2},
-        label:{show:true,position:'middle',formatter:baseline === null ? '' : '基准 ' + fmt.format(baseline) + ' 万元'},
+        label:{show:true,position:'middle',formatter:baseline === null ? '' : '基准 ' + fmt.format(baseline) + ' ' + unit},
         data:baseline === null ? [] : [[{coord:[index - 0.32,baseline]}, {coord:[index + 0.32,baseline]}]],
       },
     };
   });
   const hasPoints = series.some(item => item.data.length > 0);
   document.getElementById('distributionStatus').textContent = '基准期 ' + reference[0] + ' 至 ' + reference.at(-1);
-  const values = [...series.flatMap(item => item.data.map(point => point[1])), ...baselines.filter(Number.isFinite)];
+  const values = [...series.flatMap(item => item.data.map(point => point.value[1])), ...baselines.filter(Number.isFinite)];
   const min = Math.min(0, ...values);
   const max = Math.max(0, ...values);
   const padding = Math.max((max - min) * 0.12, 1);
   C.productivity.setOption({
     grid:{left:22,right:26,top:46,bottom:30,containLabel:true},
-    tooltip:{trigger:'item',formatter:point => point.seriesName + '<br>个人当月交易额 ' + fmt.format(point.value[1]) + ' 万元'},
-    title:{show:!hasPoints,text:'暂无个人交易额数据',left:'center',top:'middle',textStyle:{fontSize:14}},
+    tooltip:{trigger:'item',formatter:point => point.seriesName + '<br>' + metric + ' ' + fmt.format(point.value[1]) + ' ' + unit},
+    title:{show:!hasPoints,text:'暂无可绘制的' + metric,left:'center',top:'middle',textStyle:{fontSize:14}},
     xAxis:{type:'value',min:-0.5,max:2.5,interval:0.5,axisTick:{show:false},
       axisLabel:{formatter:value => D.stageLabels[value] || ''},splitLine:{show:false}},
-    yAxis:{type:'value',name:'个人当月交易额（万元）',min:min < 0 ? Math.floor(min - padding) : 0,
+    yAxis:{type:'value',name:metric+'（'+unit+'）',min:min < 0 ? Math.floor(min - padding) : 0,
       max:Math.ceil(max + padding)},
     series,
   });
