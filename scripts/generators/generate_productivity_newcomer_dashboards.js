@@ -623,10 +623,7 @@ function renderDistribution(month, cohorts) {
     };
   });
   const hasPoints = series.some(item => item.data.length > 0);
-  const coverage = cohorts?.some(cohort => Array.isArray(cohort.transactionAmounts))
-    ? series.map((item, index) => item.name + ' ' + item.data.length + '/' + (cohorts[index]?.hires ?? 0) + ' 人').join(' · ')
-    : '暂无当月人员覆盖数据';
-  document.getElementById('distributionStatus').textContent = coverage + ' · 基准期 ' + reference[0] + ' 至 ' + reference.at(-1);
+  document.getElementById('distributionStatus').textContent = '基准期 ' + reference[0] + ' 至 ' + reference.at(-1);
   const values = [...series.flatMap(item => item.data.map(point => point[1])), ...baselines.filter(Number.isFinite)];
   const min = Math.min(0, ...values);
   const max = Math.max(0, ...values);
