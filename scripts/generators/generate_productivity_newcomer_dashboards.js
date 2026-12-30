@@ -297,8 +297,10 @@ function buildNewcomerPayload(src) {
     const roster = new Set(drafts.get(month).map(row => row.username));
     const trans = new Map(original.get(month).filter(row => roster.has(row.username))
       .map(row => [row.username,numberOrNull(row.totalTransAmount)]));
-    const labor = new Map(attendance.get(month).map(row => [row.username,num(row.effective_labor)]));
-    monthly[month] = { cohorts: calculateNewHireMonth(month, hires, trans, labor, src.hasLeaveDate === true),
+    const attendanceRows = attendance.get(month);
+    const labor = new Map(attendanceRows.map(row => [row.username,num(row.effective_labor)]));
+    const actualDays = new Map(attendanceRows.map(row => [row.username,numberOrNull(row.actualworkingDay)]));
+    monthly[month] = { cohorts: calculateNewHireMonth(month, hires, trans, labor, src.hasLeaveDate === true, actualDays),
       leaveDateAvailable: src.hasLeaveDate === true };
   }
   return { biz:BIZ, generatedAt:new Date().toLocaleString("zh-CN",{hour12:false}), months,
@@ -420,6 +422,7 @@ function buildNewcomerMarkdown() {
 - 六张指标卡展示所选月。流失率趋势展示截至所选月的近 12 个自然月。
 - 当月新人产能分布按 T 月、T+1 月、T+2 月展示个人当月交易额（万元）。交易额取实际底稿名单内同月同员工的原始交易额汇总，每个点代表一名员工。已记录的零交易额画在 0，缺金额的员工不画点。
 - 点击点位后展示对应员工的姓名、该批次入职日期、所选自然月离职状态和交易额。沿用现有员工标识。若同一员工有多个符合窗口的入职日期，列出这些日期，保留一人一个点。若缺离职字段，状态显示「待核实」。实名下钻字段随公开快照发布。
+- 当月实出勤天数取 ods_gz_hr_attendance.actualworkingDay，按同月同员工关联，沿用同人同月最大非负有效值。0 天按实显示，缺值显示「暂无数据」。
 - 散点图按三个批次分别绘制交易额基准线。基准 = 所选月之前 6 个完整自然月的个人交易额合计 ÷ 有交易额记录的人次。零交易额计入，缺金额的记录剔除。基准期月快照不完整或没有有效记录时，对应基准线留空。
 - 流失率基准按 T 月、T+1 月、T+2 月逐月计算。每个月的基准为其前 6 个完整自然月的离职人数合计 ÷ 入职人数合计。已确认的 0 人计入，任一月缺人数或 6 个月入职合计为 0 时留空。趋势图以同色平滑虚线连接各月基准，指标卡以百分点显示所选月与该月基准的差。
 - 缺分母或未取得源数据的指标留空。
@@ -513,13 +516,15 @@ function buildNewcomerHtml(payload, { combinedPreview = false } = {}) {
     row.cohorts?.some(cohort => Array.isArray(cohort.transactionAmounts)));
   const hasTransactionDetails = Object.values(view.monthly).some(row =>
     row.cohorts?.some(cohort => cohort.transactionDetails?.length));
+  const hasActualAttendanceDetails = Object.values(view.monthly).some(row =>
+    row.cohorts?.some(cohort => cohort.transactionDetails?.some(detail => Object.hasOwn(detail, 'actualWorkingDays'))));
   const transactionTable = hasTransactionDetails ? `
     <div id="transactionDrilldown" hidden>
       <h3 class="pt">员工当月明细</h3>
       <div class="table">
         <table>
-          <thead><tr><th scope="col">姓名</th><th scope="col">入职时间</th><th scope="col">当月是否离职</th><th scope="col">当月交易额</th></tr></thead>
-          <tbody><tr><td id="drillName"></td><td id="drillHireDate"></td><td id="drillDeparture"></td><td id="drillAmount"></td></tr></tbody>
+          <thead><tr><th scope="col">姓名</th><th scope="col">入职时间</th><th scope="col">当月是否离职</th>${hasActualAttendanceDetails ? '<th scope="col">当月实出勤天数</th>' : ''}<th scope="col">当月交易额</th></tr></thead>
+          <tbody><tr><td id="drillName"></td><td id="drillHireDate"></td><td id="drillDeparture"></td>${hasActualAttendanceDetails ? '<td id="drillActualDays"></td>' : ''}<td id="drillAmount"></td></tr></tbody>
         </table>
       </div>
     </div>` : '';
@@ -546,6 +551,8 @@ const card=(title,value,foot)=>'<div class="kpi"><div class="t">'+title+'</div><
   (foot ? '<div class="f">'+foot+'</div>' : '')+'</div>';
 const stageColors = ['#c08b54','#579174','#867399'];
 const transactionDrilldown = document.getElementById('transactionDrilldown');
+const drillActualDays = document.getElementById('drillActualDays');
+const dayFormat = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:6});
 let selectedMonth;
 if (transactionDrilldown) {
   C.productivity.on('click', 'series.scatter', point => {
@@ -558,6 +565,8 @@ if (transactionDrilldown) {
     document.getElementById('drillName').textContent = detail.name;
     document.getElementById('drillHireDate').textContent = detail.hireDate;
     document.getElementById('drillDeparture').textContent = detail.departedThisMonth === null ? '待核实' : detail.departedThisMonth ? '是' : '否';
+    if (drillActualDays) drillActualDays.textContent = Number.isFinite(detail.actualWorkingDays)
+      ? dayFormat.format(detail.actualWorkingDays) + ' 天' : '暂无数据';
     document.getElementById('drillAmount').textContent = fmt.format(detail.amount / 10000) + ' 万元';
     transactionDrilldown.hidden = false;
     if (combinedPreview) {
