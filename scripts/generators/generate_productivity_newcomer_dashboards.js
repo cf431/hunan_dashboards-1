@@ -531,7 +531,7 @@ function buildNewcomerHtml(payload, { combinedPreview = false } = {}) {
       </div>
     </div>` : '';
   const distributionNote = hasActualAttendanceDetails
-    ? '菱形为当月日人均产能，虚线为此前 6 个月基准。实出勤为 0 或缺失的记录不绘制。'
+    ? '<strong>◆ 当月日人均产能</strong> · 虚线为此前 6 个月基准。实出勤为 0 或缺失的记录不绘制。'
     : '虚线为各批次前 6 个完整月的个人平均交易额，零值计入，缺失剔除。';
   const productivityPanel = hasDistributions
     ? '<h2 class="pt">当月新人产能分布</h2><p class="ps">' + distributionNote + '</p><p class="ps" id="distributionStatus"></p>'
@@ -714,12 +714,13 @@ function renderDistribution(month, cohorts) {
       name:'当月日人均产能',
       type:'scatter',
       symbol:'diamond',
-      symbolSize:16,
-      z:5,
+      symbolSize:24,
+      z:8,
+      label:{show:true,position:'top',distance:4,formatter:'当月',color:'#173e34',fontSize:12,fontWeight:'bold'},
       data:summaries.filter(item => item.current !== null).map(item => ({
         value:[item.index + 0.36,item.current],
         summary:item,
-        itemStyle:{color:stageColors[item.index],borderColor:'#fff9f2',borderWidth:1.5},
+        itemStyle:{color:'#173e34',borderColor:'#fff9f2',borderWidth:2,opacity:1},
       })),
     });
   }
