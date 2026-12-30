@@ -425,7 +425,7 @@ function buildNewcomerMarkdown() {
 - 点击点位后展示对应员工的姓名、该批次入职日期、所选自然月离职状态、实出勤天数、交易额和日均交易额。沿用现有员工标识。若同一员工有多个符合窗口的入职日期，列出这些日期，保留一人一个点。若缺离职字段，状态显示「待核实」。实名下钻字段随公开快照发布。
 - 当月实出勤天数取 ods_gz_hr_attendance.actualworkingDay，按同月同员工关联，沿用同人同月最大非负有效值。0 天按实显示，缺值显示「暂无数据」。
 - 散点图按三个批次分别绘制日均交易额基准线。基准 = 所选月之前 6 个完整自然月的有效交易额合计 ÷ 同批记录的有效实出勤天数合计。零交易额且出勤大于 0 的记录计入。基准期月快照不完整或没有有效记录时，基准线留空。
-- 散点图中的菱形显示各批次当月日人均产能，数值与同批次卡片一致。横轴下方显示「当月 / 基准」，用未舍入的当月值除以前 6 个月基准；当月缺数或基准不大于 0 时留空。
+- 散点图中的菱形显示各批次当月日人均产能，数值与同批次卡片一致。各批次下方并列显示当月日人均产能（万元/天）和当月 ÷ 基准的百分比。百分比用未舍入的当月值和前 6 个月基准计算，基准不大于 0 或缺数时留空。
 - 流失率基准按 T 月、T+1 月、T+2 月逐月计算。每个月的基准为其前 6 个完整自然月的离职人数合计 ÷ 入职人数合计。已确认的 0 人计入，任一月缺人数或 6 个月入职合计为 0 时留空。趋势图以同色平滑虚线连接各月基准，指标卡以百分点显示所选月与该月基准的差。
 - 缺分母或未取得源数据的指标留空。
 `;
@@ -531,7 +531,7 @@ function buildNewcomerHtml(payload, { combinedPreview = false } = {}) {
       </div>
     </div>` : '';
   const distributionNote = hasActualAttendanceDetails
-    ? '<strong>◆ 当月日人均产能</strong> · 虚线为此前 6 个月基准。实出勤为 0 或缺失的记录不绘制。'
+    ? '<strong>◆ 当月日人均产能</strong> · 虚线为前 6 个月基准。横轴数字依次为当月日人均产能和当月 ÷ 基准。'
     : '虚线为各批次前 6 个完整月的个人平均交易额，零值计入，缺失剔除。';
   const productivityPanel = hasDistributions
     ? '<h2 class="pt">当月新人产能分布</h2><p class="ps">' + distributionNote + '</p><p class="ps" id="distributionStatus"></p>'
@@ -674,10 +674,10 @@ function distributionBaselines(reference) {
 function renderDistribution(month, cohorts) {
   const reference = priorSixMonths(month);
   const baselines = distributionBaselines(reference);
-  const summaries = useDailyTransactions ? D.stageLabels.map((name, index) => {
+  const summaries = useDailyTransactions ? D.stageLabels.map((_, index) => {
     const current = dailyAverageWan(cohorts?.[index]?.transactionDetails);
     const baseline = baselines[index];
-    return {name,index,current,baseline,comparison:current !== null && baseline > 0 ? current / baseline : null};
+    return {index,current,comparison:current !== null && baseline > 0 ? current / baseline : null};
   }) : [];
   const unit = useDailyTransactions ? '万元/天' : '万元';
   const metric = useDailyTransactions ? '个人日均交易额' : '个人当月交易额';
@@ -713,13 +713,13 @@ function renderDistribution(month, cohorts) {
     series.push({
       name:'当月日人均产能',
       type:'scatter',
+      silent:true,
       symbol:'diamond',
       symbolSize:24,
       z:8,
       label:{show:true,position:'top',distance:4,formatter:'当月',color:'#173e34',fontSize:12,fontWeight:'bold'},
       data:summaries.filter(item => item.current !== null).map(item => ({
         value:[item.index + 0.36,item.current],
-        summary:item,
         itemStyle:{color:'#173e34',borderColor:'#fff9f2',borderWidth:2,opacity:1},
       })),
     });
@@ -731,20 +731,18 @@ function renderDistribution(month, cohorts) {
   const padding = Math.max((max - min) * 0.12, 1);
   C.productivity.setOption({
     grid:{left:22,right:26,top:46,bottom:30,containLabel:true},
-    tooltip:{trigger:'item',formatter:point => {
-      const summary=point.data?.summary;
-      if (!summary) return point.seriesName + '<br>' + metric + ' ' + fmt.format(point.value[1]) + ' ' + unit;
-      return summary.name + '<br>当月日人均产能 ' + fmt.format(summary.current) + ' ' + unit
-        + (summary.baseline === null ? '' : '<br>前 6 个月基准 ' + fmt.format(summary.baseline) + ' ' + unit)
-        + (summary.comparison === null ? '' : '<br>当月 / 基准 ' + rate(summary.comparison));
-    }},
+    tooltip:{trigger:'item',formatter:point => point.seriesName + '<br>' + metric + ' ' + fmt.format(point.value[1]) + ' ' + unit},
     title:{show:!hasPoints,text:'暂无可绘制的' + metric,left:'center',top:'middle',textStyle:{fontSize:14}},
     xAxis:{type:'value',min:-0.5,max:2.5,interval:0.5,axisTick:{show:false},
       axisLabel:{formatter:value => {
         const label=D.stageLabels[value];
         if (!label) return '';
-        const comparison=summaries[value]?.comparison;
-        return Number.isFinite(comparison) ? label + '\\n当月 / 基准 ' + rate(comparison) : label;
+        const summary=summaries[value];
+        if (!Number.isFinite(summary?.current)) return label;
+        const amount=fmt.format(summary.current) + unit;
+        if (!Number.isFinite(summary.comparison)) return label + '\\n' + amount;
+        const separator=C.productivity.getWidth()<500 ? '\\n- ' : ' - ';
+        return label + '\\n' + amount + separator + rate(summary.comparison);
       }},splitLine:{show:false}},
     yAxis:{type:'value',name:metric+'（'+unit+'）',min:min < 0 ? Math.floor(min - padding) : 0,
       max:Math.ceil(max + padding)},
