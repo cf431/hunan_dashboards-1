@@ -560,6 +560,11 @@ if (transactionDrilldown) {
     document.getElementById('drillDeparture').textContent = detail.departedThisMonth === null ? '待核实' : detail.departedThisMonth ? '是' : '否';
     document.getElementById('drillAmount').textContent = fmt.format(detail.amount / 10000) + ' 万元';
     transactionDrilldown.hidden = false;
+    if (combinedPreview) {
+      transactionDrilldown.dispatchEvent(new Event('dashboard-reveal',{bubbles:true}));
+    } else requestAnimationFrame(() => {
+      if (!transactionDrilldown.hidden) transactionDrilldown.scrollIntoView({block:'nearest',behavior:'smooth'});
+    });
   });
 }
 function priorSixMonths(month) {

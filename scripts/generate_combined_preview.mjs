@@ -157,6 +157,13 @@ const template = String.raw`<!doctype html>
       const message=event.data;
       if(event.source===parent && message?.type==='dashboard-month' && message.id===id) showMonth(message.month);
     });
+    document.addEventListener('dashboard-reveal', event => {
+      if (!(event.target instanceof HTMLElement)) return;
+      // 先同步新展开内容的高度，再让外层页面把该区域滚入视口。
+      report();
+      const bounds=event.target.getBoundingClientRect();
+      parent.postMessage({type:'dashboard-reveal',id,top:bounds.top+window.scrollY,bottom:bounds.bottom+window.scrollY},'*');
+    });
     new ResizeObserver(()=>requestAnimationFrame(report)).observe(content);
     showMonth(initialMonth);
     parent.postMessage({type:'dashboard-ready',id},'*');
@@ -193,6 +200,13 @@ const template = String.raw`<!doctype html>
     if(message.type==='dashboard-size' && !frame.hidden && Number.isFinite(message.height)) {
       const height=Math.max(250,Math.min(15000,message.height));
       if(frame.style.height!==height+'px') frame.style.height=height+'px';
+    }
+    if(message.type==='dashboard-reveal' && !frame.hidden && Number.isFinite(message.top) && Number.isFinite(message.bottom)) {
+      const frameTop=frame.getBoundingClientRect().top;
+      const top=frameTop+message.top, bottom=frameTop+message.bottom;
+      const margin=12;
+      const distance=top<margin ? top-margin : Math.max(0,bottom-window.innerHeight+margin);
+      if(distance) window.scrollBy({top:distance,behavior:'smooth'});
     }
   });
 
