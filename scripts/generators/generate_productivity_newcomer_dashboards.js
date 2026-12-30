@@ -419,6 +419,7 @@ function buildNewcomerMarkdown() {
 - 每个入职窗口同一员工计一次。窗口互有重叠，各自统计。
 - 入职批次当月流失率 = 窗口内入职且在所选自然月离职的人数 ÷ 窗口入职人数。离职日期取 ods_gz_hr_attendance.leave_date。
 - 入职批次人均产能 = 窗口内人员在所选自然月交易额合计 ÷ 同批人员在所选自然月有效人力。有效人力为考勤有效人天合计除以当月自然天数。
+- 日人均产能卡片按入职批次汇总所选月有效交易额和同批实出勤天数，计算交易额合计 ÷ 实出勤天数合计（万元/天）。有效出勤大于 0 的零交易额计入。实出勤为 0 或交易额、实出勤缺失时，该记录不参与计算。分母为 0 时显示「待补数据」。
 - 六张指标卡展示所选月。流失率趋势展示截至所选月的近 12 个自然月。
 - 当月新人产能分布按 T 月、T+1 月、T+2 月展示个人当月交易额 ÷ 实出勤天数（万元/天）。交易额取实际底稿名单内同月同员工的原始交易额汇总。交易额为 0 且实出勤大于 0 时画在 0，交易额缺失或实出勤缺失、为 0 时不画点。
 - 点击点位后展示对应员工的姓名、该批次入职日期、所选自然月离职状态、实出勤天数、交易额和日均交易额。沿用现有员工标识。若同一员工有多个符合窗口的入职日期，列出这些日期，保留一人一个点。若缺离职字段，状态显示「待核实」。实名下钻字段随公开快照发布。
@@ -643,18 +644,22 @@ function canCalculateDaily(detail) {
   return Number.isFinite(detail?.amount) && Number.isFinite(detail.actualWorkingDays) && detail.actualWorkingDays > 0;
 }
 
+function dailyAverageWan(details = []) {
+  let amount = 0;
+  let days = 0;
+  for (const detail of details) {
+    if (!canCalculateDaily(detail)) continue;
+    amount += detail.amount;
+    days += detail.actualWorkingDays;
+  }
+  return days > 0 ? amount / days / 10000 : null;
+}
+
 function distributionBaselines(reference) {
   return D.stageLabels.map((_, index) => {
     if (useDailyTransactions) {
       const months = reference.map(month => D.monthly[month]?.cohorts?.[index]?.transactionDetails);
-      if (!months.every(Array.isArray)) return null;
-      let amount = 0;
-      let days = 0;
-      for (const detail of months.flat().filter(canCalculateDaily)) {
-        amount += detail.amount;
-        days += detail.actualWorkingDays;
-      }
-      return days > 0 ? amount / days / 10000 : null;
+      return months.every(Array.isArray) ? dailyAverageWan(months.flat()) : null;
     }
     const batches = reference.map(month => D.monthly[month]?.cohorts?.[index]?.transactionAmounts);
     if (!batches.every(Array.isArray)) return null;
@@ -725,7 +730,13 @@ function render(month){
     const counts = Number.isFinite(cohort.departed) ? cohort.departed+' 人离职 / '+cohort.hires+' 人入职' : '所选自然月离职';
     return card(cohort.label+'流失率',rate(cohort.turnover),counts+'<br>'+baselineText(cohort.turnover, baselines[index]));
   }).join('')
-    +groups.map(cohort=>card(cohort.label+'人均产能',productivityCardMoney(cohort.productivity),combinedPreview ? '' : '所选自然月交易额 / 有效人力')).join('');
+    +groups.map(cohort => {
+      if (useDailyTransactions) {
+        const daily = dailyAverageWan(cohort.transactionDetails);
+        return card(cohort.label+'日人均产能', daily === null ? '待补数据' : fmt.format(daily)+' 万元/天', '');
+      }
+      return card(cohort.label+'人均产能',productivityCardMoney(cohort.productivity),combinedPreview ? '' : '所选自然月交易额 / 有效人力');
+    }).join('');
   renderChart('turnover',month,rate,baselineHistory);
   if (hasDistributions) renderDistribution(month,row.cohorts);
   else renderChart('productivity',month,money);
