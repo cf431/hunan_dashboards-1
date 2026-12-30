@@ -418,7 +418,8 @@ function buildNewcomerMarkdown() {
 - 入职批次当月流失率 = 窗口内入职且在所选自然月离职的人数 ÷ 窗口入职人数。离职日期取 ods_gz_hr_attendance.leave_date。
 - 入职批次人均产能 = 窗口内人员在所选自然月交易额合计 ÷ 同批人员在所选自然月有效人力。有效人力为考勤有效人天合计除以当月自然天数。
 - 六张指标卡展示所选月。流失率趋势展示截至所选月的近 12 个自然月。
-- 当月新人产能分布按 T 月、T+1 月、T+2 月展示个人当月交易额（万元）。交易额取实际底稿名单内同月同员工的原始交易额汇总，每个点代表一名员工。已记录的零交易额画在 0，缺金额的员工不画点。公开快照只保存批次内排序后的金额。
+- 当月新人产能分布按 T 月、T+1 月、T+2 月展示个人当月交易额（万元）。交易额取实际底稿名单内同月同员工的原始交易额汇总，每个点代表一名员工。已记录的零交易额画在 0，缺金额的员工不画点。
+- 点击点位后展示对应员工的姓名、该批次入职日期、所选自然月离职状态和交易额。沿用现有员工标识。若同一员工有多个符合窗口的入职日期，列出这些日期，保留一人一个点。若缺离职字段，状态显示「待核实」。实名下钻字段随公开快照发布。
 - 散点图按三个批次分别绘制交易额基准线。基准 = 所选月之前 6 个完整自然月的个人交易额合计 ÷ 有交易额记录的人次。零交易额计入，缺金额的记录剔除。基准期月快照不完整或没有有效记录时，对应基准线留空。
 - 流失率基准按 T 月、T+1 月、T+2 月逐月计算。每个月的基准为其前 6 个完整自然月的离职人数合计 ÷ 入职人数合计。已确认的 0 人计入，任一月缺人数或 6 个月入职合计为 0 时留空。趋势图以同色平滑虚线连接各月基准，指标卡以百分点显示所选月与该月基准的差。
 - 缺分母或未取得源数据的指标留空。
@@ -510,6 +511,18 @@ function buildNewcomerHtml(payload, { combinedPreview = false } = {}) {
   // 旧快照只有汇总值，保留原趋势图直至生成了真实的员工级点位。
   const hasDistributions = Object.values(view.monthly).some(row =>
     row.cohorts?.some(cohort => Array.isArray(cohort.transactionAmounts)));
+  const hasTransactionDetails = Object.values(view.monthly).some(row =>
+    row.cohorts?.some(cohort => cohort.transactionDetails?.length));
+  const transactionTable = hasTransactionDetails ? `
+    <div id="transactionDrilldown" hidden>
+      <h3 class="pt">员工当月明细</h3>
+      <div class="table">
+        <table>
+          <thead><tr><th scope="col">姓名</th><th scope="col">入职时间</th><th scope="col">当月是否离职</th><th scope="col">当月交易额</th></tr></thead>
+          <tbody><tr><td id="drillName"></td><td id="drillHireDate"></td><td id="drillDeparture"></td><td id="drillAmount"></td></tr></tbody>
+        </table>
+      </div>
+    </div>` : '';
   const productivityPanel = hasDistributions
     ? '<h2 class="pt">当月新人产能分布</h2><p class="ps">虚线为各批次前 6 个完整月的个人平均交易额，零值计入，缺失剔除。</p><p class="ps" id="distributionStatus"></p>'
     : '<h2 class="pt">入职批次人均产能近12个月</h2>';
@@ -517,7 +530,7 @@ function buildNewcomerHtml(payload, { combinedPreview = false } = {}) {
 body{margin:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:#f4f0eb;color:#251f19}.wrap{max-width:1500px;margin:18px auto;padding:0 12px;display:grid;gap:18px}.top,.panel{background:#fffaf4;border:1px solid #e5d9c8;border-radius:22px;box-shadow:0 12px 28px rgba(70,45,24,.08)}.top{padding:24px}.row{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}.title{display:grid;gap:10px}.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#6d5d4d;font-weight:700}.title h1{margin:0;font-size:36px;letter-spacing:-.03em}.desc{margin:0;color:#6d5d4d;font-size:15px;line-height:1.7;max-width:920px}.control{min-width:280px;display:grid;gap:8px;align-content:start}.label{font-size:12px;color:#6d5d4d;letter-spacing:.08em;text-transform:uppercase;font-weight:700}.meta{color:#6d5d4d;font-size:13px;line-height:1.7}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{padding:8px 12px;border-radius:999px;background:#fff;border:1px solid #e5d9c8;color:#6d5d4d;font-size:13px}.chip strong{color:#251f19}select{padding:12px 14px;border-radius:14px;border:1px solid #d8c8b5;background:#fff;font-size:15px;font-weight:700}.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-top:16px}.kpi{padding:16px;border:1px solid #eadfce;border-radius:18px;background:linear-gradient(180deg,rgba(255,255,255,.92),rgba(255,248,241,.96));display:grid;gap:8px}.kpi .t{font-size:13px;color:#6d5d4d;font-weight:700}.kpi .v{font-size:30px;font-weight:800;letter-spacing:-.03em}.kpi .f{font-size:13px;color:#6d5d4d;line-height:1.5}.board{display:grid;grid-template-columns:1fr;gap:18px}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}.stack{display:grid;gap:18px}.panel{padding:18px}.ph{display:flex;justify-content:space-between;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px}.pt{margin:0;font-size:20px}.ps{margin:6px 0 0;color:#6d5d4d;font-size:13px;line-height:1.6;max-width:760px}.chart{width:100%;height:340px}.chart.tall{height:430px}.table{overflow:auto;border:1px solid #eadfce;border-radius:16px;background:rgba(255,255,255,.8)}table{width:100%;border-collapse:collapse;font-size:14px}thead{background:rgba(160,124,83,.18)}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #eadfce;white-space:nowrap}tbody tr:last-child td{border-bottom:none}.tag{display:inline-flex;padding:4px 8px;border-radius:999px;background:rgba(185,109,57,.1);color:#8f5634;font-weight:700}.good{color:#1f7a4f;font-weight:700}@media(max-width:1320px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}.chart,.chart.tall{height:300px}}@media(max-width:560px){.kpis{grid-template-columns:1fr}}
 </style></head><body><div class="wrap">
 <section class="top"><div class="row"><h1>新人分析看板</h1><div class="control"><label class="label" for="month">月份切片器</label><select id="month"></select><div class="meta" id="meta"></div></div></div><div class="kpis" id="kpis"></div></section>
-<section class="board"><article class="panel"><h2 class="pt">入职批次流失率近12个月</h2><p class="ps">虚线为各月的前 6 个月基准，按离职人数合计 ÷ 入职人数合计计算。</p><div class="chart" id="turnoverChart"></div></article><article class="panel">${productivityPanel}<div class="chart" id="productivityChart"></div></article></section></div>
+<section class="board"><article class="panel"><h2 class="pt">入职批次流失率近12个月</h2><p class="ps">虚线为各月的前 6 个月基准，按离职人数合计 ÷ 入职人数合计计算。</p><div class="chart" id="turnoverChart"></div></article><article class="panel">${productivityPanel}<div class="chart" id="productivityChart"></div>${transactionTable}</article></section></div>
 <script>
 const D = ${JSON.stringify(view)};
 const C={turnover:echarts.init(document.getElementById('turnoverChart')),productivity:echarts.init(document.getElementById('productivityChart'))};
@@ -532,6 +545,23 @@ const productivityCardMoney = combinedPreview
 const card=(title,value,foot)=>'<div class="kpi"><div class="t">'+title+'</div><div class="v">'+value+'</div>'+
   (foot ? '<div class="f">'+foot+'</div>' : '')+'</div>';
 const stageColors = ['#c08b54','#579174','#867399'];
+const transactionDrilldown = document.getElementById('transactionDrilldown');
+let selectedMonth;
+if (transactionDrilldown) {
+  C.productivity.on('click', 'series.scatter', point => {
+    // 用当前月份、系列和点位序号定位，等额交易各自对应原员工。
+    const detail = D.monthly[selectedMonth]?.cohorts?.[point.seriesIndex]?.transactionDetails?.[point.dataIndex];
+    if (!detail) {
+      transactionDrilldown.hidden = true;
+      return;
+    }
+    document.getElementById('drillName').textContent = detail.name;
+    document.getElementById('drillHireDate').textContent = detail.hireDate;
+    document.getElementById('drillDeparture').textContent = detail.departedThisMonth === null ? '待核实' : detail.departedThisMonth ? '是' : '否';
+    document.getElementById('drillAmount').textContent = fmt.format(detail.amount / 10000) + ' 万元';
+    transactionDrilldown.hidden = false;
+  });
+}
 function priorSixMonths(month) {
   const [year, monthNumber] = month.split('-').map(Number);
   return Array.from({length:6}, (_, index) =>
@@ -642,6 +672,8 @@ function renderDistribution(month, cohorts) {
 
 function render(month){
   const row=D.monthly[month];
+  selectedMonth = month;
+  if (transactionDrilldown) transactionDrilldown.hidden = true;
   const baselineHistory = row.periods.map(turnoverBaselines);
   const baselines = baselineHistory.at(-1);
   document.getElementById('meta').textContent=month+(row.cohorts ? '' : ' · 待刷新入职、离职及产能数据');
