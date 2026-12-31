@@ -24,3 +24,5 @@ npm run generate:combined
 ## 发布
 
 本地核对后运行 `npm run build:pages`，生成 `docs/index.html`。GitHub Pages 的发布源为 `main` 分支的 `/docs`。推送该文件即可更新公开快照。
+
+在已配置数据库及 GitHub 推送权限的机器上，也可双击 Windows 的 `一键更新全部看板.bat`，或运行 `node scripts/refresh_and_publish_dashboard.mjs`。脚本依次刷新四张看板、合并并校验页面、提交并推送 `docs/index.html`、核对公开页面。只需发布已核验的本地快照时，给脚本加上 `--publish-existing`。自动发布仅暂存 `docs/index.html`。
