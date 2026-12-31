@@ -427,6 +427,7 @@ function buildNewcomerMarkdown() {
 - 散点图按三个批次分别绘制日均交易额基准线。基准 = 所选月之前 6 个完整自然月的有效交易额合计 ÷ 同批记录的有效实出勤天数合计。零交易额且出勤大于 0 的记录计入。基准期月快照不完整或没有有效记录时，基准线留空。
 - 散点图的菱形旁显示当月日人均产能（万元/天）和当月 ÷ 基准的百分比。产能与同批次卡片一致。百分比用未舍入的当月值和前 6 个月基准计算，基准不大于 0 或缺数时留空。
 - 流失率基准按 T 月、T+1 月、T+2 月逐月计算。每个月的基准为其前 6 个完整自然月的离职人数合计 ÷ 入职人数合计。已确认的 0 人计入，任一月缺人数或 6 个月入职合计为 0 时留空。趋势图以同色平滑虚线连接各月基准，指标卡以百分点显示所选月与该月基准的差。
+- 流失率卡片并列显示当月值和基准，低于基准显示绿色对勾，高于基准显示橙红色提示。百分点差基于未舍入的流失率，卡片保留当月离职与入职人数。
 - 缺分母或未取得源数据的指标留空。
 `;
 }
@@ -538,6 +539,14 @@ function buildNewcomerHtml(payload, { combinedPreview = false } = {}) {
     : '<h2 class="pt">入职批次人均产能近12个月</h2>';
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>新人分析看板</title><script src="./echarts.min.js"></script><style>
 body{margin:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:#f4f0eb;color:#251f19}.wrap{max-width:1500px;margin:18px auto;padding:0 12px;display:grid;gap:18px}.top,.panel{background:#fffaf4;border:1px solid #e5d9c8;border-radius:22px;box-shadow:0 12px 28px rgba(70,45,24,.08)}.top{padding:24px}.row{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}.title{display:grid;gap:10px}.eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#6d5d4d;font-weight:700}.title h1{margin:0;font-size:36px;letter-spacing:-.03em}.desc{margin:0;color:#6d5d4d;font-size:15px;line-height:1.7;max-width:920px}.control{min-width:280px;display:grid;gap:8px;align-content:start}.label{font-size:12px;color:#6d5d4d;letter-spacing:.08em;text-transform:uppercase;font-weight:700}.meta{color:#6d5d4d;font-size:13px;line-height:1.7}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{padding:8px 12px;border-radius:999px;background:#fff;border:1px solid #e5d9c8;color:#6d5d4d;font-size:13px}.chip strong{color:#251f19}select{padding:12px 14px;border-radius:14px;border:1px solid #d8c8b5;background:#fff;font-size:15px;font-weight:700}.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-top:16px}.kpi{padding:16px;border:1px solid #eadfce;border-radius:18px;background:linear-gradient(180deg,rgba(255,255,255,.92),rgba(255,248,241,.96));display:grid;gap:8px}.kpi .t{font-size:13px;color:#6d5d4d;font-weight:700}.kpi .v{font-size:30px;font-weight:800;letter-spacing:-.03em}.kpi .f{font-size:13px;color:#6d5d4d;line-height:1.5}.board{display:grid;grid-template-columns:1fr;gap:18px}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}.stack{display:grid;gap:18px}.panel{padding:18px}.ph{display:flex;justify-content:space-between;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px}.pt{margin:0;font-size:20px}.ps{margin:6px 0 0;color:#6d5d4d;font-size:13px;line-height:1.6;max-width:760px}.chart{width:100%;height:340px}.chart.tall{height:430px}.table{overflow:auto;border:1px solid #eadfce;border-radius:16px;background:rgba(255,255,255,.8)}table{width:100%;border-collapse:collapse;font-size:14px}thead{background:rgba(160,124,83,.18)}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #eadfce;white-space:nowrap}tbody tr:last-child td{border-bottom:none}.tag{display:inline-flex;padding:4px 8px;border-radius:999px;background:rgba(185,109,57,.1);color:#8f5634;font-weight:700}.good{color:#1f7a4f;font-weight:700}@media(max-width:1320px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}.chart,.chart.tall{height:300px}}@media(max-width:560px){.kpis{grid-template-columns:1fr}}
+.turnover-values{display:flex;align-items:baseline;gap:6px;line-height:1.2}
+.turnover-current{font-size:clamp(21px,1.65vw,29px);white-space:nowrap}
+.turnover-reference{color:#6d5d4d;font-size:13px;font-weight:600;letter-spacing:0;white-space:nowrap}
+.turnover-status{display:inline-flex;align-items:baseline;gap:4px;font-weight:700}
+.turnover-status--below{color:#176348}
+.turnover-status--above{color:#9b3519;background:#fbe6db;border-radius:6px;padding:2px 6px}
+.turnover-status--neutral{color:#6d5d4d}
+.turnover-counts{margin-top:4px}
 </style></head><body><div class="wrap">
 <section class="top"><div class="row"><h1>新人分析看板</h1><div class="control"><label class="label" for="month">月份切片器</label><select id="month"></select><div class="meta" id="meta"></div></div></div><div class="kpis" id="kpis"></div></section>
 <section class="board"><article class="panel"><h2 class="pt">入职批次流失率近12个月</h2><p class="ps">虚线为各月的前 6 个月基准，按离职人数合计 ÷ 入职人数合计计算。</p><div class="chart" id="turnoverChart"></div></article><article class="panel">${productivityPanel}<div class="chart" id="productivityChart"></div>${transactionTable}</article></section></div>
@@ -610,14 +619,28 @@ function turnoverBaselines(month) {
   });
 }
 
-function baselineText(actual, baseline) {
-  if (baseline === null) return '近 6 个月基准：历史数据不足';
-  const label = '近 6 个月基准 ' + rate(baseline);
-  if (!Number.isFinite(actual)) return label;
+function turnoverStatus(actual, baseline) {
+  const neutral = '<span class="turnover-status turnover-status--neutral">';
+  if (!Number.isFinite(baseline)) return neutral + '基准数据不足</span>';
+  if (!Number.isFinite(actual)) return neutral + '当月数据不足</span>';
   const difference = actual - baseline;
   const points = Math.round(Math.abs(difference) * 10000) / 100;
-  if (points === 0) return label + '<br>与基准持平（0.00 个百分点）';
-  return label + '<br>' + (difference > 0 ? '高于' : '低于') + '基准 ' + fmt.format(points) + ' 个百分点';
+  if (points === 0) return neutral + '持平（0.00 个百分点）</span>';
+  const tone = difference > 0 ? 'above' : 'below';
+  const icon = difference > 0 ? '▲' : '✓';
+  const direction = difference > 0 ? '高' : '低';
+  return '<span class="turnover-status turnover-status--' + tone + '"><span aria-hidden="true">' + icon +
+    '</span> ' + direction + ' ' + fmt.format(points) + ' 个百分点</span>';
+}
+
+function turnoverCard(cohort, baseline) {
+  const reference = Number.isFinite(baseline) ? rate(baseline) : '—';
+  const values = '<span class="turnover-values"><span class="turnover-current">' + rate(cohort.turnover) +
+    '</span><span class="turnover-reference">/ 基准 ' + reference + '</span></span>';
+  const counts = Number.isFinite(cohort.departed) && Number.isFinite(cohort.hires)
+    ? cohort.departed + ' 人离职 / ' + cohort.hires + ' 人入职' : '离职／入职人数待补';
+  return card(cohort.label + '流失率', values, turnoverStatus(cohort.turnover, baseline) +
+    '<div class="turnover-counts">' + counts + '</div>');
 }
 
 function renderChart(key,month,formatter,baselineHistory){
@@ -757,10 +780,7 @@ function render(month){
   const baselines = baselineHistory.at(-1);
   document.getElementById('meta').textContent=month+(row.cohorts ? '' : ' · 待刷新入职、离职及产能数据');
   const groups=D.stageLabels.map((label,index)=>row.cohorts?.[index]??{label});
-  document.getElementById('kpis').innerHTML=groups.map((cohort, index) => {
-    const counts = Number.isFinite(cohort.departed) ? cohort.departed+' 人离职 / '+cohort.hires+' 人入职' : '所选自然月离职';
-    return card(cohort.label+'流失率',rate(cohort.turnover),counts+'<br>'+baselineText(cohort.turnover, baselines[index]));
-  }).join('')
+  document.getElementById('kpis').innerHTML=groups.map((cohort, index) => turnoverCard(cohort, baselines[index])).join('')
     +groups.map(cohort => {
       if (useDailyTransactions) {
         const daily = dailyAverageWan(cohort.transactionDetails);
